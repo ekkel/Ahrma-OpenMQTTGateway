@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ETH.h>
+#include <driver/pcnt.h>
 
 int mdcPin = 23;
 int mdioPin = 18;
@@ -157,7 +158,10 @@ void networkEvent(WiFiEvent_t event) {
     }
 }
 
-void testEthernet(int phyAddress) {
+void testEthernet(
+    int phyAddress,
+    eth_clock_mode_t clockMode = ETH_CLOCK_GPIO0_IN
+) {
 
     if (ethAttempted) {
         Serial.println("Restart before next ETH test.");
@@ -170,7 +174,20 @@ void testEthernet(int phyAddress) {
     Serial.printf("PHY address: %d\n", phyAddress);
     Serial.printf("MDC: %d\n", mdcPin);
     Serial.printf("MDIO: %d\n", mdioPin);
-    Serial.println("Clock: GPIO0 INPUT");
+    switch (clockMode) {
+        case ETH_CLOCK_GPIO0_IN:
+            Serial.println("Clock: GPIO0 INPUT");
+            break;
+        case ETH_CLOCK_GPIO0_OUT:
+            Serial.println("Clock: GPIO0 OUTPUT");
+            break;
+        case ETH_CLOCK_GPIO16_OUT:
+            Serial.println("Clock: GPIO16 OUTPUT");
+            break;
+        case ETH_CLOCK_GPIO17_OUT:
+            Serial.println("Clock: GPIO17 OUTPUT");
+            break;
+    }
     Serial.println("Power GPIO: disabled");
 
     ethStarted = ETH.begin(
@@ -179,7 +196,7 @@ void testEthernet(int phyAddress) {
         mdcPin,
         mdioPin,
         ETH_PHY_LAN8720,
-        ETH_CLOCK_GPIO0_IN
+        clockMode
     );
 
     Serial.printf("ETH.begin(): %s\n",
@@ -230,17 +247,82 @@ void showStatus() {
     }
 }
 
+
+void detectClock(int pin) {
+
+    if (ethAttempted) {
+        Serial.println("Restart before clock detection.");
+        return;
+    }
+
+    pinMode(pin, INPUT);
+
+    pcnt_config_t cfg = {};
+    cfg.pulse_gpio_num = pin;
+    cfg.ctrl_gpio_num = PCNT_PIN_NOT_USED;
+    cfg.unit = PCNT_UNIT_0;
+    cfg.channel = PCNT_CHANNEL_0;
+    cfg.pos_mode = PCNT_COUNT_INC;
+    cfg.neg_mode = PCNT_COUNT_DIS;
+    cfg.lctrl_mode = PCNT_MODE_KEEP;
+    cfg.hctrl_mode = PCNT_MODE_KEEP;
+    cfg.counter_h_lim = 32767;
+    cfg.counter_l_lim = -32768;
+
+    if (pcnt_unit_config(&cfg) != ESP_OK) {
+        Serial.println("PCNT configuration failed");
+        return;
+    }
+
+    pcnt_counter_pause(PCNT_UNIT_0);
+    pcnt_filter_disable(PCNT_UNIT_0);
+    pcnt_counter_clear(PCNT_UNIT_0);
+
+    pcnt_counter_resume(PCNT_UNIT_0);
+    delayMicroseconds(200);
+    pcnt_counter_pause(PCNT_UNIT_0);
+
+    int16_t count = 0;
+    pcnt_get_counter_value(PCNT_UNIT_0, &count);
+
+    Serial.printf(
+        "GPIO%d: %d counted edges in nominal 200 us\n",
+        pin, count
+    );
+
+    if (count > 1000) {
+        Serial.println("  High-frequency activity detected");
+    } else if (count > 0) {
+        Serial.println("  Signal activity detected");
+    } else {
+        Serial.println("  No edges detected");
+    }
+}
+
+void scanClocks() {
+    Serial.println("\nPassive clock detection");
+    detectClock(0);
+    detectClock(16);
+    detectClock(17);
+    Serial.println("Clock scan complete.");
+}
+
+
 void showMenu() {
 
     Serial.println();
     Serial.println("====================================");
-    Serial.println("AHRMA ETHERNET DIAGNOSTICS V0.2");
+    Serial.println("AHRMA ETHERNET DIAGNOSTICS V0.3");
     Serial.println("====================================");
     Serial.println("1 - Scan MDC23 / MDIO18");
     Serial.println("2 - Scan MDC18 / MDIO23");
     Serial.println("3 - Ethernet PHY0 / GPIO0 IN");
     Serial.println("4 - Ethernet PHY1 / GPIO0 IN");
     Serial.println("5 - Show Ethernet status");
+    Serial.println("6 - Ethernet PHY0 / GPIO0 OUT");
+    Serial.println("7 - Ethernet PHY0 / GPIO16 OUT");
+    Serial.println("8 - Ethernet PHY0 / GPIO17 OUT");
+    Serial.println("9 - Passive clock detection");
     Serial.println("R - Restart ESP32");
     Serial.println("M - Show menu");
     Serial.println("====================================");
@@ -298,6 +380,22 @@ void loop() {
 
         case '5':
             showStatus();
+            break;
+
+        case '6':
+            testEthernet(0, ETH_CLOCK_GPIO0_OUT);
+            break;
+
+        case '7':
+            testEthernet(0, ETH_CLOCK_GPIO16_OUT);
+            break;
+
+        case '8':
+            testEthernet(0, ETH_CLOCK_GPIO17_OUT);
+            break;
+
+        case '9':
+            scanClocks();
             break;
 
         case 'r':
