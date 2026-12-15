@@ -1,22 +1,28 @@
 #include <Arduino.h>
+#include <WiFi.h>
+#include <ETH.h>
 
-#define MDC_PIN  23
-#define MDIO_PIN 18
+int mdcPin = 23;
+int mdioPin = 18;
+
+bool ethStarted = false;
+bool ethAttempted = false;
+bool ethConnected = false;
 
 void mdioWriteBit(bool bit) {
-    digitalWrite(MDC_PIN, LOW);
-    digitalWrite(MDIO_PIN, bit ? HIGH : LOW);
-    delayMicroseconds(5);
-    digitalWrite(MDC_PIN, HIGH);
-    delayMicroseconds(5);
+    digitalWrite(mdcPin, LOW);
+    digitalWrite(mdioPin, bit ? HIGH : LOW);
+    delayMicroseconds(10);
+    digitalWrite(mdcPin, HIGH);
+    delayMicroseconds(10);
 }
 
 int mdioReadBit() {
-    digitalWrite(MDC_PIN, LOW);
-    delayMicroseconds(5);
-    digitalWrite(MDC_PIN, HIGH);
-    delayMicroseconds(5);
-    return digitalRead(MDIO_PIN);
+    digitalWrite(mdcPin, LOW);
+    delayMicroseconds(10);
+    digitalWrite(mdcPin, HIGH);
+    delayMicroseconds(10);
+    return digitalRead(mdioPin);
 }
 
 void mdioWriteBits(uint32_t value, int bits) {
@@ -25,28 +31,25 @@ void mdioWriteBits(uint32_t value, int bits) {
     }
 }
 
-uint16_t mdioRead(uint8_t phy, uint8_t reg) {
-    pinMode(MDIO_PIN, OUTPUT_OPEN_DRAIN);
+uint16_t mdioRead(uint8_t phy, uint8_t reg,
+                  bool &ack) {
 
-    // Preamble
+    pinMode(mdioPin, OUTPUT_OPEN_DRAIN);
+
     for (int i = 0; i < 32; i++) {
         mdioWriteBit(1);
     }
 
-    // Start and read opcode
     mdioWriteBits(0b01, 2);
     mdioWriteBits(0b10, 2);
-
-    // PHY and register address
     mdioWriteBits(phy, 5);
     mdioWriteBits(reg, 5);
 
-    // Release MDIO for PHY response
-    digitalWrite(MDIO_PIN, HIGH);
-    pinMode(MDIO_PIN, INPUT_PULLUP);
+    digitalWrite(mdioPin, HIGH);
+    pinMode(mdioPin, INPUT_PULLUP);
 
     mdioReadBit();
-    int ack = mdioReadBit();
+    ack = (mdioReadBit() == 0);
 
     uint16_t value = 0;
 
@@ -54,85 +57,260 @@ uint16_t mdioRead(uint8_t phy, uint8_t reg) {
         value = (value << 1) | mdioReadBit();
     }
 
-    digitalWrite(MDC_PIN, LOW);
-
-    if (ack != 0) {
-        return 0xFFFF;
-    }
-
+    digitalWrite(mdcPin, LOW);
     return value;
 }
 
 void scanPHY() {
-    int detected = 0;
 
-    Serial.println();
-    Serial.println("Scanning PHY addresses 0-31...");
-    Serial.println();
-
-    for (int addr = 0; addr < 32; addr++) {
-        uint16_t id1 = mdioRead(addr, 2);
-        uint16_t id2 = mdioRead(addr, 3);
-
-        if ((id1 == 0xFFFF && id2 == 0xFFFF) ||
-            (id1 == 0x0000 && id2 == 0x0000)) {
-            continue;
-        }
-
-        detected++;
-
-        Serial.printf("PHY detected at address %d\n", addr);
-        Serial.printf("  PHY ID1: 0x%04X\n", id1);
-        Serial.printf("  PHY ID2: 0x%04X\n", id2);
-
-        if (id1 == 0x0007 &&
-            (id2 & 0xFFF0) == 0xC0F0) {
-            Serial.println("  LAN8720A family detected!");
-        }
-
-        uint16_t bmcr = mdioRead(addr, 0);
-        mdioRead(addr, 1);
-        uint16_t bmsr = mdioRead(addr, 1);
-
-        Serial.printf("  BMCR: 0x%04X\n", bmcr);
-        Serial.printf("  BMSR: 0x%04X\n", bmsr);
-
-        if (bmsr != 0xFFFF) {
-            Serial.printf("  Link: %s\n",
-                (bmsr & 0x0004) ? "UP" : "DOWN");
-        }
+    if (ethAttempted) {
+        Serial.println("Restart before manual PHY scan.");
+        return;
     }
 
+    Serial.printf("\nMDC=%d MDIO=%d\n",
+                  mdcPin, mdioPin);
+
+    pinMode(mdcPin, INPUT_PULLUP);
+    pinMode(mdioPin, INPUT_PULLUP);
+
+    delay(10);
+
+    Serial.printf("MDC idle: %d\n",
+                  digitalRead(mdcPin));
+
+    Serial.printf("MDIO idle: %d\n",
+                  digitalRead(mdioPin));
+
+    pinMode(mdcPin, OUTPUT_OPEN_DRAIN);
+    digitalWrite(mdcPin, HIGH);
+    gpio_pullup_en((gpio_num_t)mdcPin);
+
+    int detected = 0;
+
+    for (int addr = 0; addr < 32; addr++) {
+
+        bool ack1, ack2;
+
+        uint16_t id1 = mdioRead(addr, 2, ack1);
+        uint16_t id2 = mdioRead(addr, 3, ack2);
+
+        Serial.printf(
+            "PHY %02d: ACK=%d/%d ID=%04X:%04X",
+            addr, ack1, ack2, id1, id2
+        );
+
+        if (ack1 && ack2 &&
+            !(id1 == 0 && id2 == 0) &&
+            !(id1 == 0xFFFF && id2 == 0xFFFF)) {
+
+            detected++;
+            Serial.print(" DETECTED");
+
+            if (id1 == 0x0007 &&
+                (id2 & 0xFFF0) == 0xC0F0) {
+                Serial.print(" LAN8720A");
+            }
+        }
+
+        Serial.println();
+    }
+
+    pinMode(mdcPin, INPUT);
+    pinMode(mdioPin, INPUT);
+
+    Serial.printf("\nDetected PHYs: %d\n",
+                  detected);
+}
+
+void networkEvent(WiFiEvent_t event) {
+
+    switch (event) {
+
+        case ARDUINO_EVENT_ETH_START:
+            Serial.println("ETH START");
+            ETH.setHostname("ahrma-diagnostic");
+            break;
+
+        case ARDUINO_EVENT_ETH_CONNECTED:
+            Serial.println("ETH LINK UP");
+            break;
+
+        case ARDUINO_EVENT_ETH_GOT_IP:
+            ethConnected = true;
+            Serial.print("ETH IP: ");
+            Serial.println(ETH.localIP());
+            break;
+
+        case ARDUINO_EVENT_ETH_DISCONNECTED:
+            ethConnected = false;
+            Serial.println("ETH LINK DOWN");
+            break;
+
+        case ARDUINO_EVENT_ETH_STOP:
+            ethConnected = false;
+            Serial.println("ETH STOP");
+            break;
+
+        default:
+            break;
+    }
+}
+
+void testEthernet(int phyAddress) {
+
+    if (ethAttempted) {
+        Serial.println("Restart before next ETH test.");
+        return;
+    }
+
+    ethAttempted = true;
+
+    Serial.println("\nStarting Ethernet driver");
+    Serial.printf("PHY address: %d\n", phyAddress);
+    Serial.printf("MDC: %d\n", mdcPin);
+    Serial.printf("MDIO: %d\n", mdioPin);
+    Serial.println("Clock: GPIO0 INPUT");
+    Serial.println("Power GPIO: disabled");
+
+    ethStarted = ETH.begin(
+        phyAddress,
+        -1,
+        mdcPin,
+        mdioPin,
+        ETH_PHY_LAN8720,
+        ETH_CLOCK_GPIO0_IN
+    );
+
+    Serial.printf("ETH.begin(): %s\n",
+                  ethStarted ? "SUCCESS" : "FAILED");
+
+    if (!ethStarted) {
+        return;
+    }
+
+    bool configured = ETH.config(
+        IPAddress(192,168,77,2),
+        IPAddress(0,0,0,0),
+        IPAddress(255,255,255,0)
+    );
+
+    Serial.printf("Static IP config: %s\n",
+                  configured ? "OK" : "FAILED");
+
+    Serial.println("Waiting for link...");
+    delay(5000);
+
+    Serial.printf("Link: %s\n",
+                  ETH.linkUp() ? "UP" : "DOWN");
+
+    if (ETH.linkUp()) {
+        Serial.printf("Speed: %d Mbps\n",
+                      ETH.linkSpeed());
+
+        Serial.print("IP: ");
+        Serial.println(ETH.localIP());
+    }
+}
+
+void showStatus() {
+
+    Serial.printf("\nETH started: %d\n", ethStarted);
+    Serial.printf("ETH connected: %d\n", ethConnected);
+
+    if (ethStarted) {
+        Serial.printf("Link: %s\n",
+                      ETH.linkUp() ? "UP" : "DOWN");
+
+        Serial.print("IP: ");
+        Serial.println(ETH.localIP());
+
+        Serial.print("MAC: ");
+        Serial.println(ETH.macAddress());
+    }
+}
+
+void showMenu() {
+
     Serial.println();
-    Serial.printf("Detected PHY addresses: %d\n", detected);
-    Serial.println("Scan complete.");
+    Serial.println("====================================");
+    Serial.println("AHRMA ETHERNET DIAGNOSTICS V0.2");
+    Serial.println("====================================");
+    Serial.println("1 - Scan MDC23 / MDIO18");
+    Serial.println("2 - Scan MDC18 / MDIO23");
+    Serial.println("3 - Ethernet PHY0 / GPIO0 IN");
+    Serial.println("4 - Ethernet PHY1 / GPIO0 IN");
+    Serial.println("5 - Show Ethernet status");
+    Serial.println("R - Restart ESP32");
+    Serial.println("M - Show menu");
+    Serial.println("====================================");
+    Serial.println("Select test:");
 }
 
 void setup() {
+
     Serial.begin(115200);
-    delay(2000);
+    delay(1500);
 
-    Serial.println();
-    Serial.println("====================================");
-    Serial.println("AHRMA ETHERNET DIAGNOSTICS V0.1");
-    Serial.println("====================================");
+    WiFi.onEvent(networkEvent);
 
-    Serial.printf("Chip: %s\n", ESP.getChipModel());
+    Serial.printf("\nChip: %s\n", ESP.getChipModel());
     Serial.printf("Flash: %u MB\n",
-        ESP.getFlashChipSize() / 1048576);
+                  ESP.getFlashChipSize() / 1048576);
 
-    Serial.printf("MDC GPIO: %d\n", MDC_PIN);
-    Serial.printf("MDIO GPIO: %d\n", MDIO_PIN);
-
-    pinMode(MDC_PIN, OUTPUT_OPEN_DRAIN);
-    digitalWrite(MDC_PIN, LOW);
-
-    pinMode(MDIO_PIN, INPUT_PULLUP);
-
-    scanPHY();
+    showMenu();
 }
 
 void loop() {
-    delay(10000);
-    scanPHY();
+
+    if (!Serial.available()) {
+        delay(20);
+        return;
+    }
+
+    char command = Serial.read();
+
+    switch (command) {
+
+        case '1':
+            mdcPin = 23;
+            mdioPin = 18;
+            scanPHY();
+            break;
+
+        case '2':
+            mdcPin = 18;
+            mdioPin = 23;
+            scanPHY();
+            break;
+
+        case '3':
+            mdcPin = 23;
+            mdioPin = 18;
+            testEthernet(0);
+            break;
+
+        case '4':
+            mdcPin = 23;
+            mdioPin = 18;
+            testEthernet(1);
+            break;
+
+        case '5':
+            showStatus();
+            break;
+
+        case 'r':
+        case 'R':
+            ESP.restart();
+            break;
+
+        case 'm':
+        case 'M':
+            showMenu();
+            break;
+
+        default:
+            break;
+    }
 }
