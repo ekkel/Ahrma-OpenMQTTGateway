@@ -2,10 +2,18 @@
 #include <WiFi.h>
 #include <ETH.h>
 #include <driver/pcnt.h>
+#include <esp_partition.h>
+#include <esp_system.h>
+#include <BLEDevice.h>
+#include <driver/uart.h>
 
 int mdcPin = 23;
 int mdioPin = 18;
 
+int phyAddress = 0, powerPin = -1;
+int clockChoice = 0;
+bool dhcp = false;
+IPAddress staticIP(192,168,77,2), gatewayIP(0,0,0,0), subnet(255,255,255,0);
 bool ethStarted = false;
 bool ethAttempted = false;
 bool ethConnected = false;
@@ -35,7 +43,9 @@ void mdioWriteBits(uint32_t value, int bits) {
 uint16_t mdioRead(uint8_t phy, uint8_t reg,
                   bool &ack) {
 
+    digitalWrite(mdioPin, HIGH);
     pinMode(mdioPin, OUTPUT_OPEN_DRAIN);
+    gpio_pullup_en((gpio_num_t)mdioPin);
 
     for (int i = 0; i < 32; i++) {
         mdioWriteBit(1);
@@ -188,11 +198,11 @@ void testEthernet(
             Serial.println("Clock: GPIO17 OUTPUT");
             break;
     }
-    Serial.println("Power GPIO: disabled");
+    Serial.printf("Power GPIO: %d\n", powerPin);
 
     ethStarted = ETH.begin(
         phyAddress,
-        -1,
+        powerPin,
         mdcPin,
         mdioPin,
         ETH_PHY_LAN8720,
@@ -206,13 +216,9 @@ void testEthernet(
         return;
     }
 
-    bool configured = ETH.config(
-        IPAddress(192,168,77,2),
-        IPAddress(0,0,0,0),
-        IPAddress(255,255,255,0)
-    );
+    bool configured = dhcp || ETH.config(staticIP, gatewayIP, subnet);
 
-    Serial.printf("Static IP config: %s\n",
+    Serial.printf("IP config: %s\n",
                   configured ? "OK" : "FAILED");
 
     Serial.println("Waiting for link...");
@@ -453,119 +459,44 @@ void inspectGPIO() {
 }
 
 
-void showMenu() {
 
-    Serial.println();
-    Serial.println("====================================");
-    Serial.println("AHRMA ETHERNET DIAGNOSTICS V0.4");
-    Serial.println("====================================");
-    Serial.println("1 - Scan MDC23 / MDIO18");
-    Serial.println("2 - Scan MDC18 / MDIO23");
-    Serial.println("3 - Ethernet PHY0 / GPIO0 IN");
-    Serial.println("4 - Ethernet PHY1 / GPIO0 IN");
-    Serial.println("5 - Show Ethernet status");
-    Serial.println("6 - Ethernet PHY0 / GPIO0 OUT");
-    Serial.println("7 - Ethernet PHY0 / GPIO16 OUT");
-    Serial.println("8 - Ethernet PHY0 / GPIO17 OUT");
-    Serial.println("9 - Passive clock detection");
-    Serial.println("A - Automatic MDIO discovery");
-    Serial.println("G - Passive GPIO inspection");
-    Serial.println("R - Restart ESP32");
-    Serial.println("M - Show menu");
-    Serial.println("====================================");
-    Serial.println("Select test:");
+const int pins[] = {0,2,4,5,12,13,14,15,16,17,18,19,21,22,23,25,26,27,32,33,34,35,36,39};
+// Only explicit user-selected outputs; exclude flash, console, fixed RMII and strap pins.
+bool candidate(int p) {
+    switch(p) { case 4: case 13: case 14: case 16: case 17: case 18: case 23: case 32: case 33: return true; default: return false; }
 }
-
-void setup() {
-
-    Serial.begin(115200);
-    delay(1500);
-
-    WiFi.onEvent(networkEvent);
-
-    Serial.printf("\nChip: %s\n", ESP.getChipModel());
-    Serial.printf("Flash: %u MB\n",
-                  ESP.getFlashChipSize() / 1048576);
-
-    showMenu();
+bool idle() { if (ethAttempted) { Serial.println("Reboot before GPIO/PHY tests."); return false; } return true; }
+void info() {
+    Serial.printf("Chip: %s rev %d, cores %d, CPU %u MHz\n", ESP.getChipModel(), ESP.getChipRevision(), ESP.getChipCores(), ESP.getCpuFreqMHz());
+    Serial.printf("Flash: %u bytes, free heap: %u, SDK: %s\n", ESP.getFlashChipSize(), ESP.getFreeHeap(), ESP.getSdkVersion());
+    const esp_mac_type_t types[] = {ESP_MAC_WIFI_STA, ESP_MAC_WIFI_SOFTAP, ESP_MAC_BT, ESP_MAC_ETH};
+    const char* names[] = {"STA","AP","BT","ETH"};
+    for(int i=0;i<4;i++){ uint8_t m[6]; if(esp_read_mac(m,types[i])==ESP_OK) Serial.printf("%s %02X:%02X:%02X:%02X:%02X:%02X\n",names[i],m[0],m[1],m[2],m[3],m[4],m[5]); }
+    esp_partition_iterator_t it=esp_partition_find(ESP_PARTITION_TYPE_ANY,ESP_PARTITION_SUBTYPE_ANY,nullptr);
+    while(it){ const esp_partition_t* p=esp_partition_get(it); Serial.printf("%-16s offset=%08lX size=%08lX\n",p->label,(unsigned long)p->address,(unsigned long)p->size); it=esp_partition_next(it); }
 }
-
-void loop() {
-
-    if (!Serial.available()) {
-        delay(20);
-        return;
-    }
-
-    char command = Serial.read();
-
-    switch (command) {
-
-        case '1':
-            mdcPin = 23;
-            mdioPin = 18;
-            scanPHY();
-            break;
-
-        case '2':
-            mdcPin = 18;
-            mdioPin = 23;
-            scanPHY();
-            break;
-
-        case '3':
-            mdcPin = 23;
-            mdioPin = 18;
-            testEthernet(0);
-            break;
-
-        case '4':
-            mdcPin = 23;
-            mdioPin = 18;
-            testEthernet(1);
-            break;
-
-        case '5':
-            showStatus();
-            break;
-
-        case '6':
-            testEthernet(0, ETH_CLOCK_GPIO0_OUT);
-            break;
-
-        case '7':
-            testEthernet(0, ETH_CLOCK_GPIO16_OUT);
-            break;
-
-        case '8':
-            testEthernet(0, ETH_CLOCK_GPIO17_OUT);
-            break;
-
-        case '9':
-            scanClocks();
-            break;
-
-        case 'a':
-        case 'A':
-            autoScanPHY();
-            break;
-
-        case 'g':
-        case 'G':
-            inspectGPIO();
-            break;
-
-        case 'r':
-        case 'R':
-            ESP.restart();
-            break;
-
-        case 'm':
-        case 'M':
-            showMenu();
-            break;
-
-        default:
-            break;
-    }
+int sample(int p,int mode){pinMode(p,mode);delay(5);int n=0;for(int i=0;i<100;i++){n+=digitalRead(p);delayMicroseconds(100);}return n;}
+void pulls(){if(!idle())return;Serial.println("GPIO FLOAT UP DOWN (HIGH samples/100)");for(int p:pins){int f=sample(p,INPUT);if(p<34){int u=sample(p,INPUT_PULLUP),d=sample(p,INPUT_PULLDOWN);Serial.printf("%02d %3d %3d %3d\n",p,f,u,d);}else Serial.printf("%02d %3d N/A N/A\n",p,f);pinMode(p,INPUT);}}
+void allClocks(){if(!idle())return;for(int p:pins)detectClock(p);Serial.println("PCNT is not a reliable 50 MHz measurement; zero is inconclusive.");}
+void config(){Serial.printf("MDC=%d MDIO=%d PHY=%d POWER=%d CLOCK=%d DHCP=%d\n",mdcPin,mdioPin,phyAddress,powerPin,clockChoice,dhcp);Serial.println(staticIP);}
+bool busReady(){if(!idle())return false;pinMode(mdcPin,INPUT_PULLUP);pinMode(mdioPin,INPUT_PULLUP);delay(5);if(!digitalRead(mdcPin)||!digitalRead(mdioPin)){Serial.println("Bus held low; skipped");pinMode(mdcPin,INPUT);pinMode(mdioPin,INPUT);return false;}digitalWrite(mdcPin,HIGH);pinMode(mdcPin,OUTPUT_OPEN_DRAIN);gpio_pullup_en((gpio_num_t)mdcPin);return true;}
+void releaseBus(){pinMode(mdcPin,INPUT);pinMode(mdioPin,INPUT);}
+void regs(){if(!busReady())return;for(int r=0;r<32;r++){bool ack;uint16_t v=mdioRead(phyAddress,r,ack);Serial.printf("REG %02d ACK=%d VALUE=%04X\n",r,ack,v);}releaseBus();}
+void wifiScan(){if(!idle())return;WiFi.mode(WIFI_STA);WiFi.disconnect();int n=WiFi.scanNetworks();Serial.printf("WiFi networks: %d\n",n);for(int i=0;i<n;i++)Serial.printf("%s RSSI=%d CH=%d\n",WiFi.SSID(i).c_str(),WiFi.RSSI(i),WiFi.channel(i));WiFi.scanDelete();WiFi.mode(WIFI_OFF);}
+void bleScan(){if(!idle())return;BLEDevice::init("");BLEScan* scan=BLEDevice::getScan();scan->setActiveScan(false);BLEScanResults result=scan->start(5,false);Serial.printf("BLE devices: %d\n",result.getCount());for(int i=0;i<result.getCount();i++){auto d=result.getDevice(i);Serial.printf("%s RSSI=%d\n",d.getAddress().toString().c_str(),d.getRSSI());}scan->clearResults();}
+void help(){Serial.println("\nINFO GPIO PULL CLOCK AUTO REPORT CONFIG STATUS WIFI BLE REBOOT HELP\nSET MDC MDIO PHY POWER CLOCK DHCP (one key and integer)\nIP <address> <gateway> <mask>\nSCAN CONFIRM | REGS CONFIRM | DISCOVER <pin> <pin> ... CONFIRM\nETH CONFIRM | RESET <pin> CONFIRM | LED <pin> CONFIRM\nUART <rxpin> <baud> CONFIRM (receive only, 3 seconds)\nCLOCK modes: 0=GPIO0 IN, 1=GPIO0 OUT, 2=GPIO16 OUT, 3=GPIO17 OUT\nActive commands require verified wiring; CONFIRM acknowledges electrical risk.");}
+void discovery(String args){if(!idle())return;int list[9],n=0;while(args.length()){int k=args.indexOf(' ');String t=k<0?args:args.substring(0,k);args=k<0?"":args.substring(k+1);args.trim();if(t=="CONFIRM" && !args.length())break;int p=t.toInt();if(!candidate(p)||n>=9){Serial.println("Invalid candidate");return;}list[n++]=p;}if(n<2)return;int oldM=mdcPin,oldD=mdioPin;for(int i=0;i<n;i++)for(int j=0;j<n;j++){if(list[i]==list[j])continue;mdcPin=list[i];mdioPin=list[j];Serial.printf("MDC=%d MDIO=%d\n",mdcPin,mdioPin);if(!busReady())continue;for(int a=0;a<32;a++){bool x,y;uint16_t v=mdioRead(a,2,x),w=mdioRead(a,3,y);if(x&&y)Serial.printf("PHY=%d ID=%04X:%04X %s\n",a,v,w,v==7&&(w&0xfff0)==0xc0f0?"LAN8720A":"unverified");}releaseBus();yield();}mdcPin=oldM;mdioPin=oldD;}
+void command(String line){line.trim();line.toUpperCase();if(!line.length())return;
+ if(line=="HELP")help();else if(line=="INFO")info();else if(line=="GPIO")inspectGPIO();else if(line=="PULL")pulls();else if(line=="CLOCK")allClocks();else if(line=="CONFIG")config();else if(line=="STATUS")showStatus();else if(line=="AUTO"||line=="REPORT"){info();config();if(idle()){inspectGPIO();pulls();allClocks();}showStatus();Serial.println("END REPORT");}
+ else if(line=="REBOOT")ESP.restart();else if(line=="WIFI")wifiScan();else if(line=="BLE")bleScan();
+ else if(line.startsWith("SET ")){if(!idle())return;char key[16],extra;int v;if(sscanf(line.c_str(),"SET %15s %d %c",key,&v,&extra)!=2){Serial.println("Invalid SET");return;}String k=key;if(k=="MDC"&&candidate(v)&&v!=mdioPin)mdcPin=v;else if(k=="MDIO"&&candidate(v)&&v!=mdcPin)mdioPin=v;else if(k=="PHY"&&v>=0&&v<32)phyAddress=v;else if(k=="POWER"&&(v==-1||candidate(v)))powerPin=v;else if(k=="CLOCK"&&v>=0&&v<=3)clockChoice=v;else if(k=="DHCP"&&(v==0||v==1))dhcp=v;else Serial.println("Rejected setting");config();}
+ else if(line.startsWith("IP ")){if(!idle())return;char a[16],b[16],c[16];IPAddress x,y,z;if(sscanf(line.c_str(),"IP %15s %15s %15s",a,b,c)==3&&x.fromString(a)&&y.fromString(b)&&z.fromString(c)){staticIP=x;gatewayIP=y;subnet=z;}else Serial.println("Invalid IP");}
+ else if(line=="SCAN CONFIRM"){if(busReady()){releaseBus();scanPHY();}}else if(line=="REGS CONFIRM")regs();
+ else if(line.startsWith("DISCOVER ")&&line.endsWith(" CONFIRM"))discovery(line.substring(9));
+ else if(line=="ETH CONFIRM"){if(powerPin==mdcPin||powerPin==mdioPin){Serial.println("Power pin conflicts");return;}int clk=clockChoice==2?16:clockChoice==3?17:0;if(mdcPin==clk||mdioPin==clk||powerPin==clk){Serial.println("Clock pin conflicts");return;}const eth_clock_mode_t modes[]={ETH_CLOCK_GPIO0_IN,ETH_CLOCK_GPIO0_OUT,ETH_CLOCK_GPIO16_OUT,ETH_CLOCK_GPIO17_OUT};testEthernet(phyAddress,modes[clockChoice]);}
+ else if(line.startsWith("RESET ")||line.startsWith("LED ")){if(!idle())return;char op[8],ok[16];int p;if(sscanf(line.c_str(),"%7s %d %15s",op,&p,ok)!=3||String(ok)!="CONFIRM"||!candidate(p)){Serial.println("Rejected output");return;}digitalWrite(p,HIGH);pinMode(p,OUTPUT_OPEN_DRAIN);gpio_pullup_en((gpio_num_t)p);digitalWrite(p,LOW);delay(String(op)=="RESET"?100:1000);digitalWrite(p,HIGH);delay(100);pinMode(p,INPUT);Serial.println("Open-drain pulse complete; pin released");}
+ else if(line.startsWith("UART ")){if(!idle())return;int p,b;char ok[16];if(sscanf(line.c_str(),"UART %d %d %15s",&p,&b,ok)!=3||String(ok)!="CONFIRM"||!(candidate(p)||p==34||p==35||p==36||p==39)||b<1200||b>115200){Serial.println("Rejected UART");return;}uart_config_t uc={};uc.baud_rate=b;uc.data_bits=UART_DATA_8_BITS;uc.parity=UART_PARITY_DISABLE;uc.stop_bits=UART_STOP_BITS_1;uc.flow_ctrl=UART_HW_FLOWCTRL_DISABLE;uc.source_clk=UART_SCLK_APB;if(uart_param_config(UART_NUM_2,&uc)!=ESP_OK||uart_set_pin(UART_NUM_2,UART_PIN_NO_CHANGE,p,UART_PIN_NO_CHANGE,UART_PIN_NO_CHANGE)!=ESP_OK||uart_driver_install(UART_NUM_2,1024,0,0,nullptr,0)!=ESP_OK){Serial.println("UART setup failed");return;}unsigned long t=millis();int n=0;while(millis()-t<3000){uint8_t v;while(uart_read_bytes(UART_NUM_2,&v,1,0)==1){if(n<512)Serial.printf("%02X ",v);n++;}delay(1);}uart_driver_delete(UART_NUM_2);pinMode(p,INPUT);Serial.printf("\nBytes received: %d (first 512 shown)\n",n);}
+ else Serial.println("Unknown command or missing CONFIRM. HELP");
 }
+void setup(){Serial.begin(115200);delay(1000);WiFi.onEvent(networkEvent);Serial.println("AHRMA HARDWARE DIAGNOSTIC SUITE V1.0");help();Serial.print("AHRMA> ");}
+void loop(){static String line;while(Serial.available()){char c=Serial.read();if(c=='\r'||c=='\n'){if(line.length()){Serial.println();command(line);line="";Serial.print("AHRMA> ");}}else if(c==8||c==127){if(line.length())line.remove(line.length()-1);}else if(c>=32&&c<127&&line.length()<200){line+=c;Serial.write(c);}}delay(10);}
