@@ -308,11 +308,156 @@ void scanClocks() {
 }
 
 
+
+void autoScanPHY() {
+
+    if (ethAttempted) {
+        Serial.println("Restart before automatic scan.");
+        return;
+    }
+
+    // Initial candidate pins only.
+    const int candidates[] = {18, 23};
+
+    int combinations = 0;
+    int found = 0;
+
+    Serial.println();
+    Serial.println("AUTOMATIC MDIO DISCOVERY");
+    Serial.println("========================");
+
+    for (int mdc : candidates) {
+        for (int mdio : candidates) {
+
+            if (mdc == mdio) {
+                continue;
+            }
+
+            mdcPin = mdc;
+            mdioPin = mdio;
+
+            combinations++;
+
+            Serial.printf(
+                "Testing MDC=%d MDIO=%d\n",
+                mdcPin, mdioPin
+            );
+
+            pinMode(mdcPin, INPUT_PULLUP);
+            pinMode(mdioPin, INPUT_PULLUP);
+            delay(10);
+
+            if (!digitalRead(mdcPin) ||
+                !digitalRead(mdioPin)) {
+
+                Serial.println("  Skipped: line held LOW");
+
+                pinMode(mdcPin, INPUT);
+                pinMode(mdioPin, INPUT);
+                continue;
+            }
+
+            pinMode(mdcPin, OUTPUT_OPEN_DRAIN);
+            digitalWrite(mdcPin, HIGH);
+            gpio_pullup_en((gpio_num_t)mdcPin);
+
+            for (int addr = 0; addr < 32; addr++) {
+
+                bool ack1, ack2;
+
+                uint16_t id1 =
+                    mdioRead(addr, 2, ack1);
+
+                uint16_t id2 =
+                    mdioRead(addr, 3, ack2);
+
+                if (ack1 && ack2 &&
+                    id1 == 0x0007 &&
+                    (id2 & 0xFFF0) == 0xC0F0) {
+
+                    found++;
+
+                    Serial.println();
+                    Serial.println("LAN8720A FOUND!");
+
+                    Serial.printf(
+                        "MDC=%d MDIO=%d PHY=%d\n",
+                        mdcPin, mdioPin, addr
+                    );
+
+                    Serial.printf(
+                        "PHY ID: %04X:%04X\n",
+                        id1, id2
+                    );
+                }
+            }
+
+            pinMode(mdcPin, INPUT);
+            pinMode(mdioPin, INPUT);
+        }
+    }
+
+    Serial.println();
+    Serial.println("SCAN COMPLETE");
+
+    Serial.printf(
+        "Combinations tested: %d\n",
+        combinations
+    );
+
+    Serial.printf(
+        "LAN8720A devices found: %d\n",
+        found
+    );
+
+    mdcPin = 23;
+    mdioPin = 18;
+}
+
+void inspectGPIO() {
+
+    if (ethAttempted) {
+        Serial.println("Restart before GPIO inspection.");
+        return;
+    }
+
+    const int pins[] = {
+        0, 2, 4, 5, 12, 13, 14, 15,
+        16, 17, 18, 19, 21, 22, 23,
+        25, 26, 27, 32, 33, 34, 35,
+        36, 39
+    };
+
+    Serial.println();
+    Serial.println("PASSIVE GPIO INSPECTION");
+
+    for (int pin : pins) {
+
+        pinMode(pin, INPUT);
+        delay(5);
+
+        int high = 0;
+
+        for (int i = 0; i < 100; i++) {
+            high += digitalRead(pin);
+            delayMicroseconds(100);
+        }
+
+        Serial.printf(
+            "GPIO%02d: HIGH=%3d LOW=%3d\n",
+            pin, high, 100 - high
+        );
+    }
+
+    Serial.println("Inspection complete.");
+}
+
+
 void showMenu() {
 
     Serial.println();
     Serial.println("====================================");
-    Serial.println("AHRMA ETHERNET DIAGNOSTICS V0.3");
+    Serial.println("AHRMA ETHERNET DIAGNOSTICS V0.4");
     Serial.println("====================================");
     Serial.println("1 - Scan MDC23 / MDIO18");
     Serial.println("2 - Scan MDC18 / MDIO23");
@@ -323,6 +468,8 @@ void showMenu() {
     Serial.println("7 - Ethernet PHY0 / GPIO16 OUT");
     Serial.println("8 - Ethernet PHY0 / GPIO17 OUT");
     Serial.println("9 - Passive clock detection");
+    Serial.println("A - Automatic MDIO discovery");
+    Serial.println("G - Passive GPIO inspection");
     Serial.println("R - Restart ESP32");
     Serial.println("M - Show menu");
     Serial.println("====================================");
@@ -396,6 +543,16 @@ void loop() {
 
         case '9':
             scanClocks();
+            break;
+
+        case 'a':
+        case 'A':
+            autoScanPHY();
+            break;
+
+        case 'g':
+        case 'G':
+            inspectGPIO();
             break;
 
         case 'r':
