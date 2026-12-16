@@ -39,6 +39,9 @@ unsigned long scanCount = 0;
 #  include <NimBLEDevice.h>
 #  include <NimBLEScan.h>
 #  include <NimBLEUtils.h>
+#  if defined(AHRMA_JUMBO_DIAGNOSTICS) && defined(AHRMA_EPICDRIVE_DECODER)
+#    include "EpicDriveDecoder.h"
+#  endif
 #  include <esp_bt.h>
 #  include <esp_wifi.h>
 
@@ -670,7 +673,7 @@ bool checkIfIsTracker(char ch) {
 }
 
 #  ifdef AHRMA_JUMBO_DIAGNOSTICS
-static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, const NimBLEAdvertisedDevice& advertisement) {
+static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, const NimBLEAdvertisedDevice& advertisement, bool decode) {
   // The queued device owns the bytes. NimBLE 2.5.0 takes an 8-bit hex length.
   const auto& raw = advertisement.getPayload();
   if (raw.size() > UINT8_MAX || !message.set(data))
@@ -691,6 +694,12 @@ static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, 
       return false;
   }
   message["manufacturerdata_length"] = firstLength;
+#    ifdef AHRMA_EPICDRIVE_DECODER
+  if (decode)
+    EpicDrive::append(message.as<JsonObject>(), advertisement);
+#    else
+  (void)decode;
+#    endif
   if (message.overflowed() || measureJson(message) >= JSON_MSG_BUFFER_MAX)
     return false;
 
@@ -705,7 +714,17 @@ static void enqueueDeviceMessage(JsonObject& data, const NimBLEAdvertisedDevice&
 #  ifdef AHRMA_JUMBO_DIAGNOSTICS
   if (BTConfig.pubAdvData && strncasecmp(advertisement.getAddress().toString().c_str(), "A0:E6:F8:", 9) == 0) {
     DynamicJsonDocument message(JSON_MSG_BUFFER);
-    if (prepareJumboMessage(message, data, advertisement)) {
+    bool ready = prepareJumboMessage(message, data, advertisement, true);
+#    ifdef AHRMA_EPICDRIVE_DECODER
+    if (!ready) {
+      // Preserve Build 003 diagnostics even when enrichment exceeds capacity.
+      message.clear();
+      ready = prepareJumboMessage(message, data, advertisement, false);
+      if (ready)
+        THEENGS_LOG_WARNING(F("EpicDrive fields skipped: JSON capacity exceeded" CR));
+    }
+#    endif
+    if (ready) {
       enqueueJsonObject(message.as<JsonObject>(), QueueSemaphoreTimeOutTask);
       return;
     }

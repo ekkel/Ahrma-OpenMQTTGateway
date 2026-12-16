@@ -16,3 +16,27 @@ Compare active and passive scans with synchronized captures. Verify unchanged
 non-target messages, existing manufacturerdata and MQTT delivery. For example,
 02010603ff2d0304ff010200 represents 12 bytes with values 2d03 and 010200.
 No sensor measurements are inferred from these bytes.
+
+## EpicDrive variant 0x00
+
+With AHRMA_EPICDRIVE_DECODER and diagnostics enabled, the existing device
+topic gains an epicdrive object for AH devices with a single six-byte
+manufacturer value beginning 2d0300. Existing raw fields stay at the root.
+The original filters, including pubAdvData, apply. If the extended JSON
+does not fit, the gateway retries with Build 003 diagnostics alone.
+
+| Field in epicdrive | Meaning |
+|---|---|
+| format | epicdrive_00 |
+| byte3 | Uninterpreted unsigned byte |
+| temperature_raw | Unsigned byte 4 |
+| temperature_c | Signed byte 4 divided by two plus 20. Omitted outside the assumed -40 to 80 °C range. |
+| alert_flags | Complete unsigned byte 5, including unknown bits |
+| shock_alert | Bit 0 |
+| temp_low_alert | Bit 1 |
+| temp_high_alert | Bit 2 |
+| battery_low_alert | Bit 3, provisional mapping only |
+| battery_low_alert_confirmed | Always false for this variant, regardless of the bit value |
+
+Alerts can remain set after the original condition ends. Do not count
+repeated true values as distinct events. No battery percentage is inferred.
