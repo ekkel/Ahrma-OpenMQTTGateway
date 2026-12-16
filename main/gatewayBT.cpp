@@ -330,7 +330,7 @@ void BTConfig_load() {
   }
 }
 
-void PublishDeviceData(JsonObject& BLEdata);
+void PublishDeviceData(JsonObject& BLEdata, const NimBLEAdvertisedDevice& advertisement);
 
 atomic_int forceBTScan;
 
@@ -669,6 +669,54 @@ bool checkIfIsTracker(char ch) {
   }
 }
 
+#  ifdef AHRMA_JUMBO_DIAGNOSTICS
+static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, const NimBLEAdvertisedDevice& advertisement) {
+  // The queued device owns the bytes. NimBLE 2.5.0 takes an 8-bit hex length.
+  const auto& raw = advertisement.getPayload();
+  if (raw.size() > UINT8_MAX || !message.set(data))
+    return false;
+
+  message["rawpayload"] = NimBLEUtils::dataToHexString(raw.data(), static_cast<uint8_t>(raw.size()));
+  message["rawpayload_length"] = raw.size();
+  const uint8_t count = advertisement.getManufacturerDataCount();
+  message["manufacturerdata_count"] = count;
+  JsonArray fields = message.createNestedArray("manufacturerdata_all");
+  size_t firstLength = 0;
+  for (uint8_t i = 0; i < count; ++i) {
+    const auto field = advertisement.getManufacturerData(i);
+    if (i == 0)
+      firstLength = field.size();
+    if (field.size() > UINT8_MAX ||
+        !fields.add(NimBLEUtils::dataToHexString(reinterpret_cast<const uint8_t*>(field.data()), static_cast<uint8_t>(field.size()))))
+      return false;
+  }
+  message["manufacturerdata_length"] = firstLength;
+  if (message.overflowed() || measureJson(message) >= JSON_MSG_BUFFER_MAX)
+    return false;
+
+  // Dequeue copies keys and string values into the pool. Check that cost too.
+  std::string wire;
+  serializeJson(message, wire);
+  return wire.size() == measureJson(message) && !deserializeJson(message, wire);
+}
+#  endif
+
+static void enqueueDeviceMessage(JsonObject& data, const NimBLEAdvertisedDevice& advertisement) {
+#  ifdef AHRMA_JUMBO_DIAGNOSTICS
+  if (BTConfig.pubAdvData && strncasecmp(advertisement.getAddress().toString().c_str(), "A0:E6:F8:", 9) == 0) {
+    DynamicJsonDocument message(JSON_MSG_BUFFER);
+    if (prepareJumboMessage(message, data, advertisement)) {
+      enqueueJsonObject(message.as<JsonObject>(), QueueSemaphoreTimeOutTask);
+      return;
+    }
+    THEENGS_LOG_WARNING(F("JUMBO diagnostics skipped: payload or JSON capacity exceeded" CR));
+  }
+#  else
+  (void)advertisement;
+#  endif
+  enqueueJsonObject(data, QueueSemaphoreTimeOutTask);
+}
+
 void procBLETask(void* pvParameters) {
   BLEAdvertisedDevice* advertisedDevice = nullptr;
 
@@ -718,10 +766,10 @@ void procBLETask(void* pvParameters) {
             THEENGS_LOG_TRACE(F("Service data UUID: %s" CR), (char*)serviceDatauuid.c_str());
             BLEdataTemp["servicedata"] = (char*)service_data.c_str();
             BLEdataTemp["servicedatauuid"] = (char*)serviceDatauuid.c_str();
-            PublishDeviceData(BLEdataTemp);
+            PublishDeviceData(BLEdataTemp, *advertisedDevice);
           }
         } else {
-          PublishDeviceData(BLEdata);
+          PublishDeviceData(BLEdata, *advertisedDevice);
         }
       } else {
         THEENGS_LOG_TRACE(F("Filtered MAC device" CR));
@@ -1556,7 +1604,7 @@ void process_bledata(JsonObject& BLEdata) {
     THEENGS_LOG_TRACE(F("No eligible device found " CR));
   }
 }
-void PublishDeviceData(JsonObject& BLEdata) {
+void PublishDeviceData(JsonObject& BLEdata, const NimBLEAdvertisedDevice& advertisement) {
   if (abs((int)BLEdata["rssi"] | 0) < abs(BTConfig.minRssi)) { // process only the devices close enough
     // Decode the payload
     process_bledata(BLEdata);
@@ -1595,7 +1643,7 @@ void PublishDeviceData(JsonObject& BLEdata) {
     // If the device is not a sensor and pubOnlySensors is true we don't publish this payload
     if (!BTConfig.pubOnlySensors || BLEdata.containsKey("model") || !BLEDecoder) { // Identified device
       buildTopicFromId(BLEdata, subjectBTtoMQTT);
-      enqueueJsonObject(BLEdata, QueueSemaphoreTimeOutTask);
+      enqueueDeviceMessage(BLEdata, advertisement);
     } else {
       THEENGS_LOG_NOTICE(F("Not a sensor device filtered" CR));
       return;
@@ -1628,7 +1676,7 @@ void PublishDeviceData(JsonObject& BLEdata) {
 }
 #  else
 void process_bledata(JsonObject& BLEdata) {}
-void PublishDeviceData(JsonObject& BLEdata) {
+void PublishDeviceData(JsonObject& BLEdata, const NimBLEAdvertisedDevice& advertisement) {
   if (abs((int)BLEdata["rssi"] | 0) < abs(BTConfig.minRssi)) { // process only the devices close enough
     // if distance available, check if presenceUseBeaconUuid is true, model_id is IBEACON then set id as uuid
     if (BLEdata.containsKey("distance")) {
@@ -1639,7 +1687,7 @@ void PublishDeviceData(JsonObject& BLEdata) {
       enqueueJsonObject(BLEdata, QueueSemaphoreTimeOutTask);
     }
     buildTopicFromId(BLEdata, subjectBTtoMQTT);
-    enqueueJsonObject(BLEdata, QueueSemaphoreTimeOutTask);
+    enqueueDeviceMessage(BLEdata, advertisement);
   } else {
     THEENGS_LOG_NOTICE(F("Low rssi, device filtered" CR));
     return;
