@@ -5,14 +5,16 @@ import unittest
 
 def reference(values, mac="a0e6f8010203", name="AH"):
     addr = bytes.fromhex(mac)
-    if not addr.startswith(bytes.fromhex("a0e6f8")) or name != "AH":
+    if len(addr) != 6 or not addr.startswith(bytes.fromhex("a0e6f8")) or name != "AH":
         return None
     if len(values) not in (1, 2):
         return None
     fields = sorted(map(bytes.fromhex, values), key=len)
     data = fields[-1]
     if len(fields) == 2:
-        if len(data) != 15 or fields[0] != data[:6] + data[12:]:
+        if len(fields[0]) == 6 and data == fields[0] + addr:
+            data = fields[0]
+        elif len(data) != 15 or fields[0] != data[:6] + data[12:]:
             return None
     if data[:2] != b'\x2d\x03':
         return None
@@ -76,6 +78,30 @@ class Vectors(unittest.TestCase):
             self.assertTrue(d["battery_low_alert"])
         for bad in ("2d030000fe", "2d030000fe0100", "2d030100fe01", "ffff0000fe01"):
             self.assertIsNone(reference([bad]))
+
+    def test_variant_00_pair(self):
+        for short in ("2d030000fe01", "2d030000f101", "2d0300ff0000"):
+            long = short + "a0e6f8010203"
+            expected = reference([short])
+            self.assertIsNotNone(expected)
+            for pair in ([short, long], [long, short]):
+                self.assertEqual(reference(pair, mac="A0E6F8010203"), expected)
+
+    def test_variant_00_reject_bad_pairs(self):
+        short = "2d030000fe01"
+        long = short + "a0e6f8010203"
+        for i in range(12):
+            changed = bytearray.fromhex(long)
+            changed[i] ^= 1
+            for pair in ([short, changed.hex()], [changed.hex(), short]):
+                self.assertIsNone(reference(pair))
+        for bad in (short, long[:-2], long + "00", short + "030201f8e6a0"):
+            self.assertIsNone(reference([short, bad]))
+        self.assertIsNone(reference([long]))
+        self.assertIsNone(reference([short, long], name="MOKO"))
+        self.assertIsNone(reference([short, long], mac="a0e6f8010204"))
+        for bad in ("2d030100fe01", "ffff0000fe01"):
+            self.assertIsNone(reference([bad, bad + "a0e6f8010203"]))
 
     def test_pallet(self):
         d = reference([self.short])

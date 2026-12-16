@@ -20,8 +20,12 @@ No sensor measurements are inferred from these bytes.
 ## EpicDrive variant 0x00
 
 With AHRMA_EPICDRIVE_DECODER and diagnostics enabled, the existing device
-topic gains an epicdrive object for AH devices with a single six-byte
-manufacturer value beginning 2d0300. Existing raw fields stay at the root.
+topic gains one epicdrive object for AH devices with a six-byte manufacturer
+value beginning 2d0300. An optional second 12-byte field must repeat all six
+bytes followed by the advertiser MAC in display order. Either field can arrive
+first. A mismatch or standalone 12-byte value leaves only the original data
+and diagnostics. The decoder preserves rawpayload, the first manufacturerdata
+and the received order of manufacturerdata_all.
 The original filters, including pubAdvData, apply. If the extended JSON
 does not fit, the gateway retries with Build 003 diagnostics alone.
 

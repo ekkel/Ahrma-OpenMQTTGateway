@@ -5,10 +5,10 @@
 #include <strings.h>
 
 namespace EpicDrive {
-// Manufacturer values include the two company bytes. Match the embedded
-// address in either display or BLE byte order, without assuming its encoding.
+// Both response layouts embed the six address bytes at offset 6.
+// Variant 00 uses display order. Keep reverse-order support for 15-byte fields.
 inline bool matchesAddress(const std::string& field, const std::string& mac) {
-  if (mac.size() != 17 || field.size() != 15)
+  if (mac.size() != 17 || (field.size() != 12 && field.size() != 15))
     return false;
   const char* hex = "0123456789ABCDEF";
   bool forward = true, reverse = true;
@@ -18,7 +18,7 @@ inline bool matchesAddress(const std::string& field, const std::string& mac) {
     forward &= strncasecmp(pair, mac.c_str() + 3 * i, 2) == 0;
     reverse &= strncasecmp(pair, mac.c_str() + 3 * (5 - i), 2) == 0;
   }
-  return forward || reverse;
+  return forward || (field.size() == 15 && reverse);
 }
 
 inline bool hasCompany(const std::string& field) {
@@ -53,12 +53,20 @@ inline void append(JsonObject root, const NimBLEAdvertisedDevice& device) {
     return;
   if (count == 2) {
     std::string other = device.getManufacturerData(1);
-    if (field.size() == 15)
+    // Normalize only these local copies. MQTT retains the original AD order.
+    if (field.size() > other.size())
       field.swap(other);
-    if (field.size() != 9 || other.size() != 15 ||
-        field.compare(0, 6, other, 0, 6) != 0 || field.compare(6, 3, other, 12, 3) != 0)
-      return;
-    field.swap(other);
+    if (field.size() == 6 && other.size() == 12) {
+      if (field[2] != 0 || other.compare(0, 6, field) != 0 ||
+          !matchesAddress(other, device.getAddress().toString()))
+        return;
+      // Decode the short value once, exactly as for a standalone advertisement.
+    } else {
+      if (field.size() != 9 || other.size() != 15 ||
+          field.compare(0, 6, other, 0, 6) != 0 || field.compare(6, 3, other, 12, 3) != 0)
+        return;
+      field.swap(other);
+    }
   }
 
   const auto* b = reinterpret_cast<const uint8_t*>(field.data());
