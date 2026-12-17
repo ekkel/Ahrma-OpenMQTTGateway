@@ -82,7 +82,9 @@ struct JsonBundle {
   StaticJsonDocument<JSON_MSG_BUFFER> doc;
 };
 
+#ifndef AHRMA_U5_NETWORK
 std::queue<std::string> jsonQueue;
+#endif
 
 #ifdef ESP32
 #  include <driver/adc.h>
@@ -90,6 +92,9 @@ std::queue<std::string> jsonQueue;
 SemaphoreHandle_t xQueueMutex;
 // Mutex to protect mqtt publish
 SemaphoreHandle_t xMqttMutex;
+#  ifdef AHRMA_U5_NETWORK
+#    include "AhrmaPublishQueue.h"
+#  endif
 #endif
 
 StaticJsonDocument<JSON_MSG_BUFFER> modulesBuffer;
@@ -425,9 +430,15 @@ bool jsonDispatch(JsonObject& data) {
     data["unixtime"] = TheengsUtils::unixtimestamp();
 #endif
     if (data.containsKey("origin")) {
+#ifdef AHRMA_U5_NETWORK
+  U5Publish::stage = "web-publish";
+#endif
       pubWebUI((char*)data["origin"].as<const char*>(), data);
     }
     if (SYSConfig.mqtt && !SYSConfig.offline) {
+#ifdef AHRMA_U5_NETWORK
+  U5Publish::stage = "mqtt-publish";
+#endif
       res = pub(data);
     }
 #ifdef ZgatewaySERIAL
@@ -448,6 +459,9 @@ bool jsonDispatch(JsonObject& data) {
 
 // Add a document to the queue
 bool enqueueJsonObject(const StaticJsonDocument<JSON_MSG_BUFFER>& jsonDoc, int timeout) {
+#ifdef AHRMA_U5_NETWORK
+  return U5Publish::push(jsonDoc, timeout);
+#else
   receivedMessages++;
   if (jsonDoc.size() == 0) {
     THEENGS_LOG_ERROR(F("Empty JSON, skipping" CR));
@@ -477,6 +491,7 @@ bool enqueueJsonObject(const StaticJsonDocument<JSON_MSG_BUFFER>& jsonDoc, int t
 #endif
   THEENGS_LOG_TRACE(F("Queue length: %d" CR), jsonQueue.size());
   return true;
+#endif
 }
 
 // Semaphore check before enqueueing a document with default timeout QueueSemaphoreTimeOutLoop
@@ -546,6 +561,28 @@ void buildTopicFromId(JsonObject& Jsondata, const char* origin) {
 
 // Empty the documents queue
 void emptyQueue() {
+#ifdef AHRMA_U5_NETWORK
+  static U5Publish::Slot current;
+  static StaticJsonDocument<JSON_MSG_BUFFER_MAX> buffer;
+  // Bound both burst size and time spent before servicing network/OTA again.
+  const uint32_t start = millis();
+  for (unsigned i = 0; i < 4 && millis() - start < 10; ++i) {
+    U5Publish::stage = "dequeue";
+    if (!U5Publish::pop(current))
+      break;
+    U5Publish::stage = "parse";
+    if (deserializeJson(buffer, current.bytes) || !buffer.is<JsonObject>()) {
+      ++U5Publish::failed;
+      continue;
+    }
+    JsonObject data = buffer.as<JsonObject>();
+    if (jsonDispatch(data))
+      ++queueLengthSum;
+    else
+      ++U5Publish::failed;
+  }
+  U5Publish::stage = "idle";
+#else
   queueLength = jsonQueue.size();
   if (queueLength > maxQueueLength) {
     maxQueueLength = queueLength;
@@ -575,6 +612,7 @@ void emptyQueue() {
     if (jsonDispatch(obj))
       queueLengthSum++;
   }
+#endif
 }
 
 /**
@@ -1415,6 +1453,9 @@ void setup() {
 #elif defined(ESP32)
   xTaskCreate(updateAndHandleLEDsTask, "updateAndHandleLEDsTask", 2500, NULL, 1, NULL);
   xQueueMutex = xSemaphoreCreateMutex();
+#  ifdef AHRMA_U5_NETWORK
+  U5Publish::begin();
+#  endif
   xMqttMutex = xSemaphoreCreateMutex();
 #  if defined(ZboardM5STICKC) || defined(ZboardM5STICKCP) || defined(ZboardM5STACK) || defined(ZboardM5TOUGH)
   setupM5();
@@ -1851,10 +1892,12 @@ void ESPRestart(byte reason) {
   jsondata["uptime"] = uptime();
   jsondata["origin"] = subjectLOGtoMQTT;
   pub(jsondata); // We go to MQTT bypassing the queue to ensure the message is sent
+#ifndef AHRMA_U5_NETWORK
   // Clean queue
   while (!jsonQueue.empty()) {
     jsonQueue.pop();
   }
+#endif
   THEENGS_LOG_WARNING(F("Rebooting for reason code %d" CR), reason);
 #if defined(ESP32)
   ESP.restart();
@@ -2612,7 +2655,27 @@ void sleep() {
 void sleep() {}
 #endif
 
+#ifdef AHRMA_U5_NETWORK
+// Independent of MQTT. Called by the decoder even if loop() is stalled.
+void reportU5Queue() {
+  static uint32_t last;
+  const uint32_t now = millis();
+  if (now - last < 5000)
+    return;
+  last = now;
+  const unsigned used = U5Publish::depth.load();
+  const uint32_t age = now - U5Publish::lastDrain.load();
+  if (used && age >= 2000)
+    Serial.printf("U5 queue stage=%s pending=%u blocked=%u drain_age_ms=%lu heap=%u min=%u\n",
+                  U5Publish::stage.load(), used, U5Publish::rejected.load(),
+                  static_cast<unsigned long>(age), ESP.getFreeHeap(), ESP.getMinFreeHeap());
+}
+#endif
+
 void loop() {
+#ifdef AHRMA_U5_NETWORK
+  U5Publish::stage = "loop";
+#endif
 #ifndef ESPWifiManualSetup
   checkButton(); // check if a reset of wifi/mqtt settings is asked
 #endif
@@ -2652,6 +2715,9 @@ void loop() {
     if (ethConnected && WiFi.status() == WL_CONNECTED) {
       WiFi.disconnect(); // we disconnect the wifi as we are connected to ethernet
     }
+#ifdef AHRMA_U5_NETWORK
+  U5Publish::stage = "ota";
+#endif
     ArduinoOTA.handle();
     failure_number_ntwk = 0;
     if (now > (timer_sys_checks + (TimeBetweenCheckingSYS * 1000)) || !timer_sys_checks) {
@@ -2666,9 +2732,18 @@ void loop() {
       timer_sys_checks = millis();
     }
 #if defined(ZwebUI) && defined(ESP32)
+#ifdef AHRMA_U5_NETWORK
+  U5Publish::stage = "web-loop";
+#endif
     WebUILoop();
 #endif
+#ifdef AHRMA_U5_NETWORK
+  U5Publish::stage = "mqtt-loop";
+#endif
     mqtt->loop();
+#ifdef AHRMA_U5_NETWORK
+    U5Publish::stage = "modules";
+#endif
     if (mqtt->connected()) { // MQTT client is still connected
       failure_number_ntwk = 0;
 
@@ -2819,6 +2894,9 @@ void loop() {
 #endif
 #ifdef ZgatewayBT
 #  ifdef ZmqttDiscovery
+#    ifdef AHRMA_U5_NETWORK
+    U5Publish::stage = "bt-discovery";
+#    endif
     if (SYSConfig.discovery)
       launchBTDiscovery(false);
 #  endif
@@ -2853,6 +2931,9 @@ void loop() {
   }
 #ifdef AHRMA_U6_RX_DIAGNOSTICS
   AhrmaU6::poll(!ProcessLock && SYSConfig.mqtt && !SYSConfig.offline && mqtt && mqtt->connected());
+#endif
+#ifdef AHRMA_U5_NETWORK
+  U5Publish::stage = "queue";
 #endif
   // Empty the queue
   emptyQueue();
@@ -2962,9 +3043,18 @@ String stateMeasures() {
   SYSdata["mqttv"] = cnt_parameters_array[cnt_index].isCertValidate;
 #endif
   SYSdata["msgprc"] = queueLengthSum;
+#ifdef AHRMA_U5_NETWORK
+  SYSdata["msgblck"] = U5Publish::rejected.load();
+  SYSdata["msgrcv"] = U5Publish::attempts.load();
+  SYSdata["maxq"] = U5Publish::peak.load();
+  SYSdata["qdepth"] = U5Publish::depth.load();
+  SYSdata["qoversize"] = U5Publish::oversized.load();
+  SYSdata["qfailed"] = U5Publish::failed.load();
+#else
   SYSdata["msgblck"] = blockedMessages;
   SYSdata["msgrcv"] = receivedMessages;
   SYSdata["maxq"] = maxQueueLength;
+#endif
   SYSdata["cnt_index"] = cnt_index;
 #ifdef ESP32
   minFreeMem = ESP.getMinFreeHeap();

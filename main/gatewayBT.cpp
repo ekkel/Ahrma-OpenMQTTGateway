@@ -794,7 +794,11 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
   BLEdata["id"] = advertisedDevice->getAddress().toString();
   BLEdata["mac_type"] = advertisedDevice->getAddress().getType();
   BLEdata["adv_type"] = advertisedDevice->getAdvType();
+#  ifdef AHRMA_U5_NETWORK
+  THEENGS_LOG_TRACE(F("BT Device detected: %s" CR), BLEdata["id"].as<const char*>());
+#  else
   THEENGS_LOG_NOTICE(F("BT Device detected: %s" CR), BLEdata["id"].as<const char*>());
+#  endif
   BLEdevice* device = getDeviceByMac(BLEdata["id"].as<const char*>());
 
   if (BTConfig.filterConnectable && device->connect) {
@@ -1065,8 +1069,12 @@ void setupBTTasksAndBLE() {
 }
 
 #  else
+extern void reportU5Queue();
 static void decodeTask(void*) {
   for (;;) {
+    // Let loop() run on core 1 even with continuous UART traffic.
+    vTaskDelay(1);
+    reportU5Queue();
     AhrmaU5::Sample sample;
     if (!BTProcessLock)
       AhrmaU5::publishStatus();
@@ -1100,7 +1108,7 @@ void setupBTTasksAndBLE() {
   samples = xQueueCreate(capacity, sizeof(Sample));
   updates = xQueueCreate(1, sizeof(Snapshot));
   if (samples && updates && openLink()) {
-    if (xTaskCreatePinnedToCore(decodeTask, "u5decode", 10240, nullptr, 2, &xProcBLETaskHandle, 1) == pdPASS) {
+    if (xTaskCreatePinnedToCore(decodeTask, "u5decode", 10240, nullptr, 1, &xProcBLETaskHandle, 1) == pdPASS) {
       if (xTaskCreatePinnedToCore(readTask, "u5uart", 4096, nullptr, 3, &xCoreTaskHandle, 0) == pdPASS)
         return;
       vTaskDelete(xProcBLETaskHandle);
