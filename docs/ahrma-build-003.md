@@ -86,3 +86,13 @@ match are inconclusive. Use a same-device flag change with stable temperature
 to test flag preservation. Do not infer a zero alarm or battery percentage
 from constant fields. Check ordinary BLE/MOKO, MQTT, heap, networking and OTA.
 Rollback with an approved U5 app-only OTA of the verified regular Build 003.
+
+### Optional Gateway 1 one-shot ACK experiment
+
+Manual workflow input `u6_ack=true` selects `ahrma-gateway-v2-u6-ack` including RX diagnostics. It takes precedence over u6_rx. Both inputs default off. Normal and RX-only targets exclude the trial. No automatic ACK on boot or receipt of a frame.
+
+For a separately authorized test only, Gateway 1 checks its station MAC, gateway name and base topic. The existing U6toMQTT/status publishes ack_state and a random 24-character ack_challenge valid for at most 60 seconds. Only the exact challenge as plain text on EpicDrive/AHRMA_08048/commands/U6ack is accepted. Require non-retained publication and broker ACLs. The challenge protects against stale replay, not an authorized subscriber with publish access. MQTT reconnect invalidates the previous challenge. The callback does not expose a retain flag.
+
+The listener drains buffered data and waits up to two seconds from the request for a checksum-valid 1.4 frame. Timeout or disconnect cancels pending work. An NVS marker (ahrma_ack/trial1) must commit before TX routing. One attempt per intact NVS, including failures after commit. No automatic retry or MQTT unlock. Erasing NVS removes the marker. Only five bytes FF FF 02 01 03 are requested, omitting the original firmware's trailing bytes. Wait for TX completion then reset GPIO16 and disable pulls. No type 07. Physical routing and U6 acceptance remain unknown.
+
+Observe idle, expired, locked, failed or tx_done on status. tx_done means local transmission and pin cleanup only. Compare ack_versions and ack_sensors to subsequent counters, UART errors and simultaneous BLE flags. U5 uptime cannot prove U6 uptime. Stop on abnormal behavior. Rollback with separately approved U5 app-only b8cca6f to restore passive RX, preserving NVS.

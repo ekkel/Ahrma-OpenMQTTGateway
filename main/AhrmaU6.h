@@ -1,6 +1,12 @@
 #pragma once
 
-// Temporary U5-only listener. Never attach a TX pin or acknowledge frames.
+// Passive unless the separate Gateway 1 trial is compiled and requested.
+#ifdef AHRMA_U6_ACK_TRIAL
+#  include <esp_mac.h>
+#  include <esp_random.h>
+#  include <driver/gpio.h>
+#  include <nvs.h>
+#endif
 #include <driver/uart.h>
 
 #if !defined(CONFIG_IDF_TARGET_ESP32) || defined(ZgatewaySERIAL)
@@ -46,6 +52,76 @@ static void hex(char* dst, const uint8_t* src, size_t count) {
   }
   *dst = 0;
 }
+
+#ifdef AHRMA_U6_ACK_TRIAL
+enum class Trial { Idle, Drain, Wait, Locked, Sent, Failed, Expired };
+static Trial trial = Trial::Idle;
+static char challenge[25];
+static uint32_t issued, requested, beforeVersions, beforeSensors;
+
+static bool target() {
+  const uint8_t expected[] = {0x34, 0x86, 0x5d, 0x22, 0x08, 0x48};
+  uint8_t mac[6];
+  return ready && !strcmp(gateway_name, "AHRMA_08048") && !strcmp(mqtt_topic, "EpicDrive/") &&
+         esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK && !memcmp(mac, expected, sizeof(mac));
+}
+
+static bool pending() {
+  return trial == Trial::Drain || trial == Trial::Wait;
+}
+
+static void resetSession() {
+  challenge[0] = 0;
+  if (pending())
+    trial = Trial::Expired;
+  reported = false;
+}
+
+// Absence of the key is the only eligible state. Commit before routing TX.
+static bool available(bool consume) {
+  nvs_handle_t handle;
+  if (nvs_open("ahrma_ack", NVS_READWRITE, &handle) != ESP_OK)
+    return false;
+  uint8_t value;
+  bool ok = nvs_get_u8(handle, "trial1", &value) == ESP_ERR_NVS_NOT_FOUND;
+  if (ok && consume)
+    ok = nvs_set_u8(handle, "trial1", 1) == ESP_OK && nvs_commit(handle) == ESP_OK;
+  nvs_close(handle);
+  return ok;
+}
+
+static void request(const char* payload) {
+  if (!payload || !challenge[0] || strcmp(payload, challenge) ||
+      millis() - issued >= 60000 || !target() || ProcessLock)
+    return;
+  challenge[0] = 0;
+  requested = millis();
+  trial = Trial::Drain;
+}
+
+static void onVersion(bool online) {
+  if (trial != Trial::Wait || !online || millis() - requested >= 2000 ||
+      memcmp(frame + 4, "1.4", 3) || !target())
+    return;
+  trial = Trial::Locked;
+  reported = false;
+  if (!available(true))
+    return;
+  beforeVersions = versions;
+  beforeSensors = sensors;
+  constexpr uint8_t ack[] = {0xff, 0xff, 2, 1, 3};
+  constexpr gpio_num_t tx = GPIO_NUM_16;
+  bool ok = uart_set_pin(port, tx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) == ESP_OK;
+  if (ok) {
+    int written = uart_write_bytes(port, ack, sizeof(ack));
+    ok = uart_wait_tx_done(port, pdMS_TO_TICKS(50)) == ESP_OK && written == sizeof(ack);
+  }
+  // Release even on a partial write or timeout. Never retry.
+  esp_err_t reset = gpio_reset_pin(tx);
+  esp_err_t floating = gpio_set_pull_mode(tx, GPIO_FLOATING);
+  trial = ok && reset == ESP_OK && floating == ESP_OK ? Trial::Sent : Trial::Failed;
+}
+#endif
 
 static void sensor(uint32_t nowMs, bool online) {
   ++sensors;
@@ -97,6 +173,9 @@ static void feed(uint8_t byteIn, uint32_t nowMs, bool online) {
             if (!versionHex[0])
               hex(versionHex, frame, 8);
             ++versions;
+#ifdef AHRMA_U6_ACK_TRIAL
+            onVersion(online);
+#endif
           } else {
             sensor(nowMs, online);
           }
@@ -116,6 +195,10 @@ static void feed(uint8_t byteIn, uint32_t nowMs, bool online) {
 
 static void poll(bool online) {
   const uint32_t nowMs = millis();
+#ifdef AHRMA_U6_ACK_TRIAL
+  if (!online || (pending() && nowMs - requested >= 2000))
+    resetSession();
+#endif
   if (ready) {
     uart_event_t event;
     for (int i = 0; i < 32 && xQueueReceive(events, &event, 0) == pdTRUE; ++i) {
@@ -130,8 +213,15 @@ static void poll(bool online) {
       int n = uart_read_bytes(port, chunk, sizeof(chunk), 0);
       if (n < 0)
         ++rxErrors;
-      if (n <= 0)
+      if (n <= 0) {
+#ifdef AHRMA_U6_ACK_TRIAL
+        if (n == 0 && trial == Trial::Drain) {
+          used = 0;
+          trial = Trial::Wait;
+        }
+#endif
         break;
+      }
       bytesRead += n;
       for (int j = 0; j < n; ++j)
         feed(chunk[j], nowMs, online);
@@ -146,6 +236,27 @@ static void poll(bool online) {
   StaticJsonDocument<JSON_MSG_BUFFER> doc;
   doc["origin"] = "/U6toMQTT/status";
   doc["ready"] = ready;
+#ifdef AHRMA_U6_ACK_TRIAL
+  if (target()) {
+    if (trial == Trial::Idle || trial == Trial::Expired) {
+      if (available(false)) {
+        uint8_t randomBytes[12];
+        esp_fill_random(randomBytes, sizeof(randomBytes));
+        hex(challenge, randomBytes, sizeof(randomBytes));
+        issued = nowMs;
+        doc["ack_challenge"] = challenge;
+      } else {
+        trial = Trial::Locked;
+      }
+    }
+    const char* states[] = {"idle", "draining", "waiting", "locked", "tx_done", "failed", "expired"};
+    doc["ack_state"] = states[static_cast<unsigned>(trial)];
+    if (trial == Trial::Sent || trial == Trial::Failed) {
+      doc["ack_versions"] = beforeVersions;
+      doc["ack_sensors"] = beforeSensors;
+    }
+  }
+#endif
   doc["uptime_ms"] = nowMs;
   doc["rx_bytes"] = bytesRead;
   doc["version_frames"] = versions;

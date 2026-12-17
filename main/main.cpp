@@ -956,6 +956,10 @@ std::pair<String, uint16_t> discoverMQTTbroker() {
 #endif
 
 #if MQTT_BROKER_MODE
+#ifdef AHRMA_U6_ACK_TRIAL
+namespace AhrmaU6 { static void resetSession(); }
+#endif
+
 void setupMQTT() {
   THEENGS_LOG_NOTICE(F("Reconfiguring MQTT broker..." CR));
 
@@ -974,6 +978,10 @@ struct ss_cnt_parameters_backup {
 };
 
 static std::unique_ptr<ss_cnt_parameters_backup> cnt_parameters_backup;
+
+#ifdef AHRMA_U6_ACK_TRIAL
+namespace AhrmaU6 { static void resetSession(); }
+#endif
 
 void setupMQTT() {
   THEENGS_LOG_NOTICE(F("Reconfiguring MQTT client..." CR));
@@ -1031,6 +1039,9 @@ void setupMQTT() {
 #  endif
 
   mqtt->connected_callback = [] {
+#  ifdef AHRMA_U6_ACK_TRIAL
+    AhrmaU6::resetSession();
+#  endif
 #  if AWS_IOT
     {
       // Define a threshold for instability detection
@@ -3078,6 +3089,12 @@ bool isAduplicateSignal(uint64_t value) {
 #endif
 
 void receivingDATA(const char* topicOri, const char* datacallback) {
+#ifdef AHRMA_U6_ACK_TRIAL
+  if (topicOri && !strcmp(topicOri, "EpicDrive/AHRMA_08048/commands/U6ack")) {
+    AhrmaU6::request(datacallback);
+    return;
+  }
+#endif
   std::string strTopicOri = topicOri;
   StaticJsonDocument<JSON_MSG_BUFFER_MAX> jsonBuffer;
   JsonObject jsondata = jsonBuffer.to<JsonObject>();

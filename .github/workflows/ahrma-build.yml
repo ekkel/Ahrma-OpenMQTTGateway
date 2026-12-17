@@ -3,6 +3,10 @@ name: Build Ahrma Gateway
 on:
   workflow_dispatch:
     inputs:
+      u6_ack:
+        description: 'Gateway 1 U5 only: RX plus manually triggered single ACK trial'
+        type: boolean
+        default: false
       u6_rx:
         description: 'Temporary U5 diagnostics: listen on GPIO35 (no TX)'
         type: boolean
@@ -15,7 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     env:
-      AHRMA_ENV: ${{ inputs.u6_rx && 'ahrma-gateway-v2-u6-rx' || 'ahrma-gateway-v2' }}
+      AHRMA_ENV: ${{ inputs.u6_ack && 'ahrma-gateway-v2-u6-ack' || inputs.u6_rx && 'ahrma-gateway-v2-u6-rx' || 'ahrma-gateway-v2' }}
 
     steps:
       - name: Checkout source
