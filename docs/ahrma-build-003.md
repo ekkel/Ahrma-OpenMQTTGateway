@@ -44,3 +44,45 @@ does not fit, the gateway retries with Build 003 diagnostics alone.
 
 Alerts can remain set after the original condition ends. Do not count
 repeated true values as distinct events. No battery percentage is inferred.
+
+## Optional U5 UART diagnostics
+
+Manual GitHub Actions workflow only. Leave input `u6_rx` false for the regular
+Ahrma build. True selects environment and artifact `ahrma-gateway-v2-u6-rx`.
+This retains the normal BLE scanner, decoder, network and 16 MB partitions.
+UART2 on U5 listens at 115200 8N1 on GPIO35 after setup. No TX mapping, ACK,
+boot control, U6 reconfiguration or serial bridge. An occupied driver or setup
+failure leaves diagnostics inactive. No command topic is added.
+
+Relative to the normal MQTT gateway prefix:
+
+- `U6toMQTT/frame` carries a checksum-valid 16-byte type 4 frame. `raw` is
+  uppercase hex including sync and checksum. `mac` is uppercase with no
+  separators. `byte10` through `byte14` are decimal at zero-based wire offsets.
+  `seq` counts valid sensor frames since boot, including locally dropped ones.
+  `rx_ms` is U5 processing time in milliseconds since boot, not radio time.
+- `U6toMQTT/status` reports at first online poll, on first version if later
+  and approximately every minute. `ready` means driver setup succeeded.
+  Check `rx_bytes`, `version_frames`, `first_version_raw`, `sensor_frames`,
+  `bad_header`, `bad_checksum`, `uart_errors` and `sensor_dropped`.
+  Counters are cumulative uint32 values and wrap. Header counts include
+  unsupported length/type pairs and overlapping sync. UART error events can
+  be lost during stalls. Sensor drops cover offline/locked periods, rate and
+  queue limits, and failed enqueue, not later broker delivery failures.
+  The listener drains up to 1024 bytes per loop from a 2048-byte RX buffer.
+  At most eight sensor submissions per one-second window. Network stalls can
+  lose data. Monitor heap and blocked messages alongside these counters.
+
+Only FF FF 05 7F and FF FF 0D 04 are recognized. Sum the length byte through
+the final data byte modulo 256 and compare with the last byte. Continuous
+version traffic alone does not demonstrate sensor delivery.
+
+For comparison subscribe to both U6 topics and `BTtoMQTT/#` on the same U5.
+Exclude retained messages. Timestamp locally, normalize the BLE id to the same
+MAC and compare only unambiguous nearby variant 00 records. Compare byte14
+with epicdrive.temperature_raw and inspect the entire frame alongside
+epicdrive.alert_flags and manufacturerdata_all. Repeated values or a missing
+match are inconclusive. Use a same-device flag change with stable temperature
+to test flag preservation. Do not infer a zero alarm or battery percentage
+from constant fields. Check ordinary BLE/MOKO, MQTT, heap, networking and OTA.
+Rollback with an approved U5 app-only OTA of the verified regular Build 003.

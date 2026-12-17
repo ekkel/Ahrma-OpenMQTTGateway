@@ -1341,6 +1341,10 @@ void updateAndHandleLEDsTask() {
   ledManager.update();
 }
 
+#ifdef AHRMA_U6_RX_DIAGNOSTICS
+#  include "AhrmaU6.h"
+#endif
+
 void setup() {
   //Launch serial for debugging purposes
   Serial.begin(SERIAL_BAUD);
@@ -1648,6 +1652,9 @@ void setup() {
   char jsonChar[100];
   serializeJson(modules, jsonChar, sizeof(jsonChar));
   THEENGS_LOG_NOTICE(F("OpenMQTTGateway modules: %s" CR), jsonChar);
+#ifdef AHRMA_U6_RX_DIAGNOSTICS
+  AhrmaU6::begin();
+#endif
   THEENGS_LOG_NOTICE(F("************** Setup OpenMQTTGateway end **************" CR));
 }
 
@@ -2833,6 +2840,9 @@ void loop() {
 #  endif
 #endif
   }
+#ifdef AHRMA_U6_RX_DIAGNOSTICS
+  AhrmaU6::poll(!ProcessLock && SYSConfig.mqtt && !SYSConfig.offline && mqtt && mqtt->connected());
+#endif
   // Empty the queue
   emptyQueue();
   // Sleep if ready

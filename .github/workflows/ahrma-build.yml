@@ -2,6 +2,11 @@ name: Build Ahrma Gateway
 
 on:
   workflow_dispatch:
+    inputs:
+      u6_rx:
+        description: 'Temporary U5 diagnostics: listen on GPIO35 (no TX)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,6 +14,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    env:
+      AHRMA_ENV: ${{ inputs.u6_rx && 'ahrma-gateway-v2-u6-rx' || 'ahrma-gateway-v2' }}
 
     steps:
       - name: Checkout source
@@ -31,15 +38,15 @@ jobs:
 
       - name: Build Ahrma firmware
         run: |
-          pio run -e ahrma-gateway-v2
+          pio run -e "$AHRMA_ENV"
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: ahrma-gateway-v2
+          name: ${{ env.AHRMA_ENV }}
           path: |
-            .pio/build/ahrma-gateway-v2/firmware.bin
-            .pio/build/ahrma-gateway-v2/bootloader.bin
-            .pio/build/ahrma-gateway-v2/partitions.bin
-            .pio/build/ahrma-gateway-v2/firmware.elf
+            .pio/build/${{ env.AHRMA_ENV }}/firmware.bin
+            .pio/build/${{ env.AHRMA_ENV }}/bootloader.bin
+            .pio/build/${{ env.AHRMA_ENV }}/partitions.bin
+            .pio/build/${{ env.AHRMA_ENV }}/firmware.elf
           retention-days: 30
