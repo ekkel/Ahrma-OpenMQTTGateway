@@ -1,6 +1,6 @@
 #ifdef ESP32
 #  include "User_config.h"
-#  ifdef ZgatewayBT
+#  if defined(ZgatewayBT) && !defined(AHRMA_U5_NETWORK)
 #    include "gatewayBLEConnect.h"
 #    include "mbedtls/aes.h"
 

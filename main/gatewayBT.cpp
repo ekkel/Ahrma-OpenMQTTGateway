@@ -32,13 +32,21 @@ Thanks to wolass https://github.com/wolass for suggesting me HM 10 and dinosd ht
 #  include "TheengsCommon.h"
 
 SemaphoreHandle_t semaphoreCreateOrUpdateDevice;
+#  ifndef AHRMA_U5_NETWORK
 SemaphoreHandle_t semaphoreBLEOperation;
 QueueHandle_t BLEQueue;
+#  endif
 unsigned long scanCount = 0;
+#  ifndef AHRMA_U5_NETWORK
 #  include <NimBLEAdvertisedDevice.h>
 #  include <NimBLEDevice.h>
 #  include <NimBLEScan.h>
 #  include <NimBLEUtils.h>
+#  else
+#    include "AhrmaObservation.h"
+#    include "AhrmaU5.h"
+#    include <vector>
+#  endif
 #  if defined(AHRMA_JUMBO_DIAGNOSTICS) && defined(AHRMA_EPICDRIVE_DECODER)
 #    include "EpicDriveDecoder.h"
 #  endif
@@ -49,7 +57,11 @@ unsigned long scanCount = 0;
 
 #  include "TheengsCommon.h"
 #  include "config_mqttDiscovery.h"
+#  ifndef AHRMA_U5_NETWORK
 #  include "gatewayBLEConnect.h"
+#  else
+#    include "config_BT.h"
+#  endif
 #  include "soc/timer_group_reg.h"
 #  include "soc/timer_group_struct.h"
 
@@ -76,8 +88,10 @@ struct decompose {
   bool reverse;
 };
 
+#  ifndef AHRMA_U5_NETWORK
 vector<BLEAction> BLEactions;
 
+#  endif
 vector<BLEdevice*> devices;
 int newDevices = 0;
 
@@ -150,7 +164,13 @@ String stateBTMeasures(bool start) {
   jo["tskstck"] = uxTaskGetStackHighWaterMark(xProcBLETaskHandle);
   jo["crstck"] = uxTaskGetStackHighWaterMark(xCoreTaskHandle);
   jo["enabled"] = BTConfig.enabled;
+#  ifdef AHRMA_U5_NETWORK
+  jo["source"] = "u6";
+  jo["gatt"] = false;
+  jo["scan_configurable"] = false;
+#  else
   jo["scnct"] = scanCount;
+#  endif
 #  if BLEDecoder
   jo["onlysensors"] = BTConfig.pubOnlySensors;
   jo["randommacs"] = BTConfig.pubRandomMACs;
@@ -258,6 +278,11 @@ void BTConfig_fromJson(JsonObject& BTdata, bool startup = false) {
   // Enable or disable the BT gateway
   Config_update(BTdata, "enabled", BTConfig.enabled);
 
+#  ifdef AHRMA_U5_NETWORK
+  BTConfig.bleConnect = false;
+  BTConfig.adaptiveScan = false;
+  BTConfig.forcePassiveScan = false;
+#  endif
   stateBTMeasures(startup);
 
   if (BTdata.containsKey("erase") && BTdata["erase"].as<bool>()) {
@@ -333,7 +358,17 @@ void BTConfig_load() {
   }
 }
 
-void PublishDeviceData(JsonObject& BLEdata, const NimBLEAdvertisedDevice& advertisement);
+#  ifdef AHRMA_U5_NETWORK
+using BTAdvertisement = ahrma::Advertisement;
+static std::string btHex(const uint8_t* bytes, size_t n) { return ahrma::hexBytes(bytes, n); }
+static std::string serviceUuid(const BTAdvertisement& ad, int i) { return ad.serviceUuid(i); }
+#  else
+using BTAdvertisement = NimBLEAdvertisedDevice;
+static std::string btHex(const uint8_t* bytes, size_t n) { return NimBLEUtils::dataToHexString(bytes, n); }
+static std::string serviceUuid(const BTAdvertisement& ad, int i) { return ad.getServiceDataUUID(i).toString(); }
+#  endif
+
+void PublishDeviceData(JsonObject& BLEdata, const BTAdvertisement& advertisement);
 
 atomic_int forceBTScan;
 
@@ -638,6 +673,7 @@ void XMWSDJ04MMCDiscovery(const char* mac, const char* sensorModel_id) {}
 //core on which the BLE detection task will run
 static int taskCore = 0;
 
+#  ifndef AHRMA_U5_NETWORK
 class ScanCallbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* advertisedDevice) {
     NimBLEAdvertisedDevice* ad = new NimBLEAdvertisedDevice(*advertisedDevice);
@@ -648,6 +684,7 @@ class ScanCallbacks : public NimBLEScanCallbacks {
   }
 } scanCallbacks;
 
+#  endif
 std::string convertServiceData(std::string deviceServiceData) {
   int serviceDataLength = (int)deviceServiceData.length();
   char spr[2 * serviceDataLength + 1];
@@ -673,13 +710,13 @@ bool checkIfIsTracker(char ch) {
 }
 
 #  ifdef AHRMA_JUMBO_DIAGNOSTICS
-static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, const NimBLEAdvertisedDevice& advertisement, bool decode) {
+static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, const BTAdvertisement& advertisement, bool decode) {
   // The queued device owns the bytes. NimBLE 2.5.0 takes an 8-bit hex length.
   const auto& raw = advertisement.getPayload();
   if (raw.size() > UINT8_MAX || !message.set(data))
     return false;
 
-  message["rawpayload"] = NimBLEUtils::dataToHexString(raw.data(), static_cast<uint8_t>(raw.size()));
+  message["rawpayload"] = btHex(raw.data(), static_cast<uint8_t>(raw.size()));
   message["rawpayload_length"] = raw.size();
   const uint8_t count = advertisement.getManufacturerDataCount();
   message["manufacturerdata_count"] = count;
@@ -690,7 +727,7 @@ static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, 
     if (i == 0)
       firstLength = field.size();
     if (field.size() > UINT8_MAX ||
-        !fields.add(NimBLEUtils::dataToHexString(reinterpret_cast<const uint8_t*>(field.data()), static_cast<uint8_t>(field.size()))))
+        !fields.add(btHex(reinterpret_cast<const uint8_t*>(field.data()), static_cast<uint8_t>(field.size()))))
       return false;
   }
   message["manufacturerdata_length"] = firstLength;
@@ -710,7 +747,7 @@ static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, 
 }
 #  endif
 
-static void enqueueDeviceMessage(JsonObject& data, const NimBLEAdvertisedDevice& advertisement) {
+static void enqueueDeviceMessage(JsonObject& data, const BTAdvertisement& advertisement) {
 #  ifdef AHRMA_JUMBO_DIAGNOSTICS
   if (BTConfig.pubAdvData && strncasecmp(advertisement.getAddress().toString().c_str(), "A0:E6:F8:", 9) == 0) {
     DynamicJsonDocument message(JSON_MSG_BUFFER);
@@ -725,17 +762,95 @@ static void enqueueDeviceMessage(JsonObject& data, const NimBLEAdvertisedDevice&
     }
 #    endif
     if (ready) {
+#    ifdef AHRMA_U5_NETWORK
+      if (!enqueueJsonObject(message.as<JsonObject>(), QueueSemaphoreTimeOutTask))
+        ++AhrmaU5::publishErrors;
+#    else
       enqueueJsonObject(message.as<JsonObject>(), QueueSemaphoreTimeOutTask);
+#    endif
       return;
     }
+#    ifdef AHRMA_U5_NETWORK
+    ++AhrmaU5::jsonErrors;
+#    endif
     THEENGS_LOG_WARNING(F("JUMBO diagnostics skipped: payload or JSON capacity exceeded" CR));
   }
 #  else
   (void)advertisement;
 #  endif
+#  ifdef AHRMA_U5_NETWORK
+  if (!enqueueJsonObject(data, QueueSemaphoreTimeOutTask))
+    ++AhrmaU5::publishErrors;
+#  else
   enqueueJsonObject(data, QueueSemaphoreTimeOutTask);
+#  endif
 }
 
+// One processing path for local and UART observations. Caller owns the record.
+static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
+  THEENGS_LOG_TRACE(F("Creating BLE buffer" CR));
+  StaticJsonDocument<JSON_MSG_BUFFER> BLEdataBuffer;
+  JsonObject BLEdata = BLEdataBuffer.to<JsonObject>();
+  BLEdata["id"] = advertisedDevice->getAddress().toString();
+  BLEdata["mac_type"] = advertisedDevice->getAddress().getType();
+  BLEdata["adv_type"] = advertisedDevice->getAdvType();
+  THEENGS_LOG_NOTICE(F("BT Device detected: %s" CR), BLEdata["id"].as<const char*>());
+  BLEdevice* device = getDeviceByMac(BLEdata["id"].as<const char*>());
+
+  if (BTConfig.filterConnectable && device->connect) {
+    THEENGS_LOG_NOTICE(F("Filtered connectable device" CR));
+    return;
+  }
+
+  if (BTConfig.ignoreWBlist || ((!oneWhite || isWhite(device)) && !isBlack(device))) { // Only if WBlist is disabled OR ((no white MAC OR this MAC is white) AND not a black listed MAC)
+    if (advertisedDevice->haveName())
+      BLEdata["name"] = (char*)advertisedDevice->getName().c_str();
+    if (advertisedDevice->haveManufacturerData()) {
+      const auto field = advertisedDevice->getManufacturerData();
+      BLEdata["manufacturerdata"] = btHex(reinterpret_cast<const uint8_t*>(field.data()), field.size());
+    }
+    BLEdata["rssi"] = (int)advertisedDevice->getRSSI();
+    if (advertisedDevice->haveTXPower())
+      BLEdata["txpower"] = (int8_t)advertisedDevice->getTXPower();
+    if (BLEdataBuffer.overflowed()) {
+#  ifdef AHRMA_U5_NETWORK
+      ++AhrmaU5::jsonErrors;
+#  endif
+      return;
+    }
+    if (BTConfig.presenceEnable) {
+      hass_presence(BLEdata); // with either only sensors or not we can use it for home assistant room presence component
+    }
+    if (advertisedDevice->haveServiceData()) {
+      int serviceDataCount = advertisedDevice->getServiceDataCount();
+      THEENGS_LOG_TRACE(F("Get services data number: %d" CR), serviceDataCount);
+      for (int j = 0; j < serviceDataCount; j++) {
+        StaticJsonDocument<JSON_MSG_BUFFER> BLEdataBufferTemp;
+        BLEdataBufferTemp.set(BLEdataBuffer);
+        JsonObject BLEdataTemp = BLEdataBufferTemp.as<JsonObject>();
+        std::string service_data = convertServiceData(advertisedDevice->getServiceData(j));
+        THEENGS_LOG_TRACE(F("Service data: %s" CR), service_data.c_str());
+        std::string serviceDatauuid = serviceUuid(*advertisedDevice, j);
+        THEENGS_LOG_TRACE(F("Service data UUID: %s" CR), (char*)serviceDatauuid.c_str());
+        BLEdataTemp["servicedata"] = (char*)service_data.c_str();
+        BLEdataTemp["servicedatauuid"] = (char*)serviceDatauuid.c_str();
+        if (!BLEdataBufferTemp.overflowed())
+          PublishDeviceData(BLEdataTemp, *advertisedDevice);
+#  ifdef AHRMA_U5_NETWORK
+        else
+          ++AhrmaU5::jsonErrors;
+#  endif
+      }
+    } else {
+      PublishDeviceData(BLEdata, *advertisedDevice);
+    }
+  } else {
+    THEENGS_LOG_TRACE(F("Filtered MAC device" CR));
+  }
+  updateDevicesStatus();
+}
+
+#  ifndef AHRMA_U5_NETWORK
 void procBLETask(void* pvParameters) {
   BLEAdvertisedDevice* advertisedDevice = nullptr;
 
@@ -744,56 +859,7 @@ void procBLETask(void* pvParameters) {
     // Feed the watchdog
     //esp_task_wdt_reset();
     if (!BTProcessLock) {
-      THEENGS_LOG_TRACE(F("Creating BLE buffer" CR));
-      StaticJsonDocument<JSON_MSG_BUFFER> BLEdataBuffer;
-      JsonObject BLEdata = BLEdataBuffer.to<JsonObject>();
-      BLEdata["id"] = advertisedDevice->getAddress().toString();
-      BLEdata["mac_type"] = advertisedDevice->getAddress().getType();
-      BLEdata["adv_type"] = advertisedDevice->getAdvType();
-      THEENGS_LOG_NOTICE(F("BT Device detected: %s" CR), BLEdata["id"].as<const char*>());
-      BLEdevice* device = getDeviceByMac(BLEdata["id"].as<const char*>());
-
-      if (BTConfig.filterConnectable && device->connect) {
-        THEENGS_LOG_NOTICE(F("Filtered connectable device" CR));
-        delete (advertisedDevice);
-        continue;
-      }
-
-      if (BTConfig.ignoreWBlist || ((!oneWhite || isWhite(device)) && !isBlack(device))) { // Only if WBlist is disabled OR ((no white MAC OR this MAC is white) AND not a black listed MAC)
-        if (advertisedDevice->haveName())
-          BLEdata["name"] = (char*)advertisedDevice->getName().c_str();
-        if (advertisedDevice->haveManufacturerData()) {
-          BLEdata["manufacturerdata"] = NimBLEUtils::dataToHexString((uint8_t*)advertisedDevice->getManufacturerData().data(),
-                                                                     advertisedDevice->getManufacturerData().length());
-        }
-        BLEdata["rssi"] = (int)advertisedDevice->getRSSI();
-        if (advertisedDevice->haveTXPower())
-          BLEdata["txpower"] = (int8_t)advertisedDevice->getTXPower();
-        if (BTConfig.presenceEnable) {
-          hass_presence(BLEdata); // with either only sensors or not we can use it for home assistant room presence component
-        }
-        if (advertisedDevice->haveServiceData()) {
-          int serviceDataCount = advertisedDevice->getServiceDataCount();
-          THEENGS_LOG_TRACE(F("Get services data number: %d" CR), serviceDataCount);
-          for (int j = 0; j < serviceDataCount; j++) {
-            StaticJsonDocument<JSON_MSG_BUFFER> BLEdataBufferTemp;
-            JsonObject BLEdataTemp = BLEdataBufferTemp.to<JsonObject>();
-            BLEdataBufferTemp = BLEdataBuffer;
-            std::string service_data = convertServiceData(advertisedDevice->getServiceData(j));
-            THEENGS_LOG_TRACE(F("Service data: %s" CR), service_data.c_str());
-            std::string serviceDatauuid = advertisedDevice->getServiceDataUUID(j).toString();
-            THEENGS_LOG_TRACE(F("Service data UUID: %s" CR), (char*)serviceDatauuid.c_str());
-            BLEdataTemp["servicedata"] = (char*)service_data.c_str();
-            BLEdataTemp["servicedatauuid"] = (char*)serviceDatauuid.c_str();
-            PublishDeviceData(BLEdataTemp, *advertisedDevice);
-          }
-        } else {
-          PublishDeviceData(BLEdata, *advertisedDevice);
-        }
-      } else {
-        THEENGS_LOG_TRACE(F("Filtered MAC device" CR));
-      }
-      updateDevicesStatus();
+      processAdvertisement(advertisedDevice);
     }
     delete (advertisedDevice);
     vTaskDelay(10);
@@ -998,6 +1064,59 @@ void setupBTTasksAndBLE() {
       taskCore); /* Core where the task should run */
 }
 
+#  else
+static void decodeTask(void*) {
+  for (;;) {
+    AhrmaU5::Sample sample;
+    if (!BTProcessLock)
+      AhrmaU5::publishStatus();
+    if (xQueueReceive(AhrmaU5::samples, &sample, pdMS_TO_TICKS(100)) != pdTRUE)
+      continue;
+    if (BTProcessLock || !BTConfig.enabled) {
+      ++AhrmaU5::skipped;
+      continue;
+    }
+    if (millis() - sample.arrival > 1000) {
+      ++AhrmaU5::stale;
+      continue;
+    }
+    ahrma::Advertisement ad(sample.record);
+    if (ad.valid())
+      processAdvertisement(&ad);
+    else
+      ++AhrmaU5::malformed;
+  }
+}
+
+void stopProcessing(bool) {
+  BTProcessLock = true;
+}
+
+void setupBTTasksAndBLE() {
+  // Keep the receiver draining while processing is disabled or MQTT reconnects.
+  if (xCoreTaskHandle || xProcBLETaskHandle)
+    return;
+  using namespace AhrmaU5;
+  samples = xQueueCreate(capacity, sizeof(Sample));
+  updates = xQueueCreate(1, sizeof(Snapshot));
+  if (samples && updates && openLink()) {
+    if (xTaskCreatePinnedToCore(decodeTask, "u5decode", 10240, nullptr, 2, &xProcBLETaskHandle, 1) == pdPASS) {
+      if (xTaskCreatePinnedToCore(readTask, "u5uart", 4096, nullptr, 3, &xCoreTaskHandle, 0) == pdPASS)
+        return;
+      vTaskDelete(xProcBLETaskHandle);
+      xProcBLETaskHandle = nullptr;
+    }
+    uart_driver_delete(AhrmaU5::port);
+  }
+  if (samples)
+    vQueueDelete(samples);
+  if (updates)
+    vQueueDelete(updates);
+  samples = updates = nullptr;
+  THEENGS_LOG_ERROR(F("U5 scanner link unavailable" CR));
+  gatewayState = GatewayState::ERROR;
+}
+#  endif
 void setupBT() {
   BTConfig_init();
   BTConfig_load();
@@ -1019,6 +1138,7 @@ void setupBT() {
   semaphoreCreateOrUpdateDevice = xSemaphoreCreateBinary();
   xSemaphoreGive(semaphoreCreateOrUpdateDevice);
 
+#  ifndef AHRMA_U5_NETWORK
   semaphoreBLEOperation = xSemaphoreCreateBinary();
   xSemaphoreGive(semaphoreBLEOperation);
 
@@ -1029,6 +1149,9 @@ void setupBT() {
   } else {
     THEENGS_LOG_NOTICE(F("gatewayBT multicore ESP32 setup disabled" CR));
   }
+#  else
+  setupBTTasksAndBLE();
+#  endif
 }
 
 boolean valid_service_data(const char* data, int size) {
@@ -1395,7 +1518,7 @@ void process_bledata(JsonObject& BLEdata) {
       nonce[10] = ctr[0];
       aad[0] = 0x11;
       aadLength = 1;
-      THEENGS_LOG_TRACE(F("[BLEDecryptor] PVVX nonce %s" CR), NimBLEUtils::dataToHexString(nonce, noncelength).c_str());
+      THEENGS_LOG_TRACE(F("[BLEDecryptor] PVVX nonce %s" CR), btHex(nonce, noncelength).c_str());
 
     } else if (BLEdata["encr"].as<int>() == 2) { // BTHome V2 Encrypted
       noncelength = 13; // 13 bytes
@@ -1412,7 +1535,7 @@ void process_bledata(JsonObject& BLEdata) {
       memcpy(&nonce[9], ctr, 4);
       aad[0] = 0x00;
       aadLength = 0;
-      THEENGS_LOG_TRACE(F("[BLEDecryptor] BTHomeV2 nonce %s" CR), NimBLEUtils::dataToHexString(nonce, noncelength).c_str());
+      THEENGS_LOG_TRACE(F("[BLEDecryptor] BTHomeV2 nonce %s" CR), btHex(nonce, noncelength).c_str());
 
     } else if (BLEdata["encr"].as<int>() == 3) {
       // Victron has a 16-byte zero-padded nonce with IV bytes 0,1.
@@ -1427,7 +1550,7 @@ void process_bledata(JsonObject& BLEdata) {
       }
       memcpy(nonce, iv, 2);
       memset(nonce + 2, 0, 14); // 14 bytes: zero padding
-      THEENGS_LOG_TRACE(F("[BLEDecryptor] Victron nonce %s" CR), NimBLEUtils::dataToHexString(nonce, 16).c_str());
+      THEENGS_LOG_TRACE(F("[BLEDecryptor] Victron nonce %s" CR), btHex(nonce, 16).c_str());
     } else {
       return; // No match
     }
@@ -1484,7 +1607,7 @@ void process_bledata(JsonObject& BLEdata) {
 
       // Build new servicedata
       if (BLEdata["encr"].as<int>() == 1) { // PVVX
-        BLEdata["servicedata"] = NimBLEUtils::dataToHexString(decrypted, ciphertextlen);
+        BLEdata["servicedata"] = btHex(decrypted, ciphertextlen);
       } else if (BLEdata["encr"].as<int>() == 2) { // BTHomeV2
         // Build new servicedata
         uint8_t newservicedata[3 + ciphertextlen];
@@ -1492,7 +1615,7 @@ void process_bledata(JsonObject& BLEdata) {
         newservicedata[1] = 0x00; // Packet counter which the PVVX BTHome non-encrypted has but the encrypted does not
         newservicedata[2] = 0x00; // **TODO Convert the ctr to the packet counter or just stick with 0?
         memcpy(&newservicedata[3], decrypted, ciphertextlen);
-        BLEdata["servicedata"] = NimBLEUtils::dataToHexString(newservicedata, ciphertextlen + 3);
+        BLEdata["servicedata"] = btHex(newservicedata, ciphertextlen + 3);
       } else {
         return;
       }
@@ -1534,7 +1657,7 @@ void process_bledata(JsonObject& BLEdata) {
       manufacturerdata[7] = 0xff; // Replace byte 7 with "ff" to indicate decrypted data
       manufacturerdata[8] = 0xff; // Replace byte 8 with "ff" to indicate decrypted data
       memcpy(&manufacturerdata[10], decrypted, ciphertextlen); // Append the decrypted payload to the manufacturer data
-      BLEdata["manufacturerdata"] = NimBLEUtils::dataToHexString(manufacturerdata, 10 + ciphertextlen); // Rebuild manufacturerdata
+      BLEdata["manufacturerdata"] = btHex(manufacturerdata, 10 + ciphertextlen); // Rebuild manufacturerdata
       THEENGS_LOG_TRACE(F("[BLEDecryptor] Victron decrypted manufacturerdata %s" CR), BLEdata["manufacturerdata"].as<const char*>());
     }
 
@@ -1623,7 +1746,7 @@ void process_bledata(JsonObject& BLEdata) {
     THEENGS_LOG_TRACE(F("No eligible device found " CR));
   }
 }
-void PublishDeviceData(JsonObject& BLEdata, const NimBLEAdvertisedDevice& advertisement) {
+void PublishDeviceData(JsonObject& BLEdata, const BTAdvertisement& advertisement) {
   if (abs((int)BLEdata["rssi"] | 0) < abs(BTConfig.minRssi)) { // process only the devices close enough
     // Decode the payload
     process_bledata(BLEdata);
@@ -1695,7 +1818,7 @@ void PublishDeviceData(JsonObject& BLEdata, const NimBLEAdvertisedDevice& advert
 }
 #  else
 void process_bledata(JsonObject& BLEdata) {}
-void PublishDeviceData(JsonObject& BLEdata, const NimBLEAdvertisedDevice& advertisement) {
+void PublishDeviceData(JsonObject& BLEdata, const BTAdvertisement& advertisement) {
   if (abs((int)BLEdata["rssi"] | 0) < abs(BTConfig.minRssi)) { // process only the devices close enough
     // if distance available, check if presenceUseBeaconUuid is true, model_id is IBEACON then set id as uuid
     if (BLEdata.containsKey("distance")) {
@@ -1732,6 +1855,7 @@ void hass_presence(JsonObject& HomePresence) {
   THEENGS_LOG_TRACE(F("Ble distance %D" CR), distance);
 }
 
+#  ifndef AHRMA_U5_NETWORK
 void BTforceScan() {
   if (!BTProcessLock) {
     BLEscan();
@@ -1930,6 +2054,7 @@ void XtoBTAction(JsonObject& BTdata) {
   }
 }
 
+#  endif
 void XtoBT(const char* topicOri, JsonObject& BTdata) { // json object decoding
   if (cmpToMainTopic(topicOri, subjectMQTTtoBTset)) {
     THEENGS_LOG_TRACE(F("MQTTtoBT json set" CR));
@@ -1946,12 +2071,14 @@ void XtoBT(const char* topicOri, JsonObject& BTdata) { // json object decoding
       }
     }
 
+#  ifndef AHRMA_U5_NETWORK
     // Force scan now
     if (BTdata.containsKey("interval") && BTdata["interval"] == 0) {
       THEENGS_LOG_NOTICE(F("BLE forced scan" CR));
       atomic_store_explicit(&forceBTScan, 1, ::memory_order_seq_cst); // ask the other core to do the scan for us
     }
 
+#  endif
     /*
      * Configuration modifications priorities:
      *  First `init=true` and `load=true` commands are executed (if both are present, INIT prevails on LOAD)
@@ -1970,6 +2097,7 @@ void XtoBT(const char* topicOri, JsonObject& BTdata) { // json object decoding
     BTConfig_fromJson(BTdata);
 
   } else if (cmpToMainTopic(topicOri, subjectMQTTtoBT)) {
+#  ifndef AHRMA_U5_NETWORK
     if (xSemaphoreTake(semaphoreBLEOperation, pdMS_TO_TICKS(5000)) == pdTRUE) {
       KnownBTActions(BTdata);
       XtoBTAction(BTdata);
@@ -1978,6 +2106,9 @@ void XtoBT(const char* topicOri, JsonObject& BTdata) { // json object decoding
       THEENGS_LOG_ERROR(F("BLE busy - BTActions not sent" CR));
       gatewayState = GatewayState::ERROR;
     }
+#  else
+    THEENGS_LOG_WARNING(F("GATT commands unavailable on U5" CR));
+#  endif
   } else if (strstr(topicOri, subjectTrackerSync) != NULL) {
     if (BTdata.containsKey("gatewayid") && BTdata.containsKey("trackerid") && BTdata["gatewayid"] != gateway_name) {
       BLEdevice* device = getDeviceByMac(BTdata["trackerid"].as<const char*>());

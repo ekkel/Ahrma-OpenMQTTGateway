@@ -34,7 +34,7 @@ extern void launchBTDiscovery(bool overrideDiscovery);
 extern void stopProcessing(bool deinit);
 extern String stateBTMeasures(bool);
 
-#ifdef ESP32
+#if defined(ESP32) && !defined(AHRMA_U5_NETWORK)
 #  include "NimBLEDevice.h"
 #endif
 
@@ -204,7 +204,7 @@ extern BTConfig_s BTConfig;
 #endif
 
 /*---------------INTERNAL USE: DO NOT MODIFY--------------*/
-#ifdef ESP32
+#if defined(ESP32) && !defined(AHRMA_U5_NETWORK)
 enum ble_val_type {
   BLE_VAL_STRING = 0,
   BLE_VAL_HEX,

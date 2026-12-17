@@ -35,7 +35,7 @@
 #include "TheengsCommon.h"
 #include "TheengsUtils.h"
 
-#if defined(CONFIG_IDF_TARGET_ESP32) && !defined(ZgatewayBT) && !defined(USE_BLUFI)
+#if defined(CONFIG_IDF_TARGET_ESP32) && (!defined(ZgatewayBT) || defined(AHRMA_U5_NETWORK)) && !defined(USE_BLUFI)
 #  include "esp_bt.h" // esp_bt_mem_release() — BT DRAM reclaim in setup()
 #endif
 
@@ -1361,7 +1361,7 @@ void setup() {
   Serial.begin(SERIAL_BAUD);
   Log.begin(LOG_LEVEL, &Serial);
   THEENGS_LOG_NOTICE(F(CR "************* WELCOME TO OpenMQTTGateway **************" CR));
-#if defined(CONFIG_IDF_TARGET_ESP32) && !defined(ZgatewayBT) && !defined(USE_BLUFI)
+#if defined(CONFIG_IDF_TARGET_ESP32) && (!defined(ZgatewayBT) || defined(AHRMA_U5_NETWORK)) && !defined(USE_BLUFI)
   // Reclaim the Bluetooth controller's reserved DRAM on BT-less ESP32 builds.
   // arduino-esp32 3.x releases only the BLE slice: esp32-hal-bt.c initialises
   // _classicMemReleased = true whenever CONFIG_BT_CLASSIC_ENABLED is unset,

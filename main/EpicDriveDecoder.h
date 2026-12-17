@@ -1,7 +1,7 @@
 #pragma once
 
 #include <ArduinoJson.h>
-#include <NimBLEAdvertisedDevice.h>
+#include <string>
 #include <strings.h>
 
 namespace EpicDrive {
@@ -44,7 +44,8 @@ inline void appendMeasurements(JsonObject out, const uint8_t* b, bool hasTempera
 
 // The caller filters the address prefix and preserves the original message.
 // Do not merge unrelated fields or two captures with different measurements.
-inline void append(JsonObject root, const NimBLEAdvertisedDevice& device) {
+template <class Advertisement>
+inline void append(JsonObject root, const Advertisement& device) {
   const uint8_t count = device.getManufacturerDataCount();
   if (count == 0 || count > 2 || root.containsKey("epicdrive") || device.getName() != "AH")
     return;

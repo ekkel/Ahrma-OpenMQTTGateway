@@ -18,8 +18,13 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(github.ref == 'refs/heads/ahrma-build-004' && '["u5","u6","tests"]' || '["legacy"]') }}
     env:
-      AHRMA_ENV: ${{ inputs.u6_ack && 'ahrma-gateway-v2-u6-ack' || inputs.u6_rx && 'ahrma-gateway-v2-u6-rx' || 'ahrma-gateway-v2' }}
+      PROJECT: ${{ matrix.target == 'u6' && 'u6' || '.' }}
+      AHRMA_ENV: ${{ matrix.target == 'u5' && 'ahrma-v21-u5-network' || matrix.target == 'u6' && 'ahrma-v21-u6-scan' || inputs.u6_ack && 'ahrma-gateway-v2-u6-ack' || inputs.u6_rx && 'ahrma-gateway-v2-u6-rx' || 'ahrma-gateway-v2' }}
 
     steps:
       - name: Checkout source
@@ -30,27 +35,41 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Check Build 004 transport and receiver
+        if: matrix.target == 'tests'
+        run: |
+          python tests/ahrma004_reference.py
+          for test in tests/ahrma004_{wire,u5}.cpp; do
+            g++ -std=c++17 -Wall -Wextra "$test" -o "$RUNNER_TEMP/check"
+            "$RUNNER_TEMP/check"
+          done
+
       - name: Install uv
+        if: matrix.target != 'tests'
         uses: astral-sh/setup-uv@v6
         with:
           version: latest
           enable-cache: false
 
       - name: Install PlatformIO
+        if: matrix.target != 'tests'
         run: |
           uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
 
       - name: Build Ahrma firmware
+        if: matrix.target != 'tests'
         run: |
-          pio run -e "$AHRMA_ENV"
+          pio run -d "$PROJECT" -e "$AHRMA_ENV"
 
       - name: Upload firmware
+        if: matrix.target != 'tests'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.AHRMA_ENV }}
           path: |
-            .pio/build/${{ env.AHRMA_ENV }}/firmware.bin
-            .pio/build/${{ env.AHRMA_ENV }}/bootloader.bin
-            .pio/build/${{ env.AHRMA_ENV }}/partitions.bin
-            .pio/build/${{ env.AHRMA_ENV }}/firmware.elf
+            ${{ env.PROJECT }}/.pio/build/${{ env.AHRMA_ENV }}/firmware.bin
+            ${{ env.PROJECT }}/.pio/build/${{ env.AHRMA_ENV }}/bootloader.bin
+            ${{ env.PROJECT }}/.pio/build/${{ env.AHRMA_ENV }}/partitions.bin
+            ${{ env.PROJECT }}/.pio/build/${{ env.AHRMA_ENV }}/firmware.elf
+          if-no-files-found: error
           retention-days: 30
