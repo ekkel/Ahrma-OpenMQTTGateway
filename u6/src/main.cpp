@@ -8,6 +8,7 @@
 #include <nvs_flash.h>
 #include <esp_system.h>
 #include <ahrma/ScannerV1.h>
+#include "DuplicateFilter.h"
 
 #if !defined(AHRMA_U6_SCANNER) || !defined(CONFIG_IDF_TARGET_ESP32)
 #error "Use the dedicated Ahrma V2.1 U6 scanner target"
@@ -117,6 +118,9 @@ uint32_t seq, lastReply, lastHello, lastStatus, retrySince, failedDeliveries;
 size_t wireSize, wirePos;
 uint32_t lastProgress;
 bool enabled, sendingAdv;
+ahrma::u6::DuplicateFilter duplicates;
+Observation pendingReport{};
+uint64_t pendingPeer;
 uint8_t retries;
 constexpr uint32_t retryDelay[] = {1000, 5000, 30000};
 
@@ -162,13 +166,18 @@ void receive(uint32_t now) {
       continue;
     }
     uint64_t id = linkv1::get(f.payload + 2, 8);
-    if (peer != id)
+    if (peer != id) {
       ring.clear();
+      duplicates.reset();
+      pendingPeer = 0;
+    }
     peer = id;
     lastReply = now;
   }
   if (peer && now - lastReply >= 65000) {
     peer = 0;
+    duplicates.reset();
+    pendingPeer = 0;
     ring.clear();
     lastHello = now - 2000;
   }
@@ -190,6 +199,8 @@ void supervise(uint32_t now) {
   if (now - retrySince < retryDelay[retries])
     return;
   ++health.restarts;
+  duplicates.reset();
+  pendingPeer = 0;
   retrySince = now;
   if (scan->start(0, false, false)) {
     health.mode = 1;
@@ -219,6 +230,7 @@ void transmit(uint32_t now) {
       health.uptime = now;
       health.heap = ESP.getFreeHeap();
       health.minHeap = ESP.getMinFreeHeap();
+      duplicates.expire(millis(), maxAgeMs);
       ring.snapshot(health);
       health.dropped += failedDeliveries;
       uint8_t p[linkv1::StatusSize];
@@ -232,12 +244,16 @@ void transmit(uint32_t now) {
         ++failedDeliveries;
         return;
       }
+      if (duplicates.skip(obs))
+        return;
       uint8_t p[78];
       size_t n = linkv1::packAdv(obs, p);
       if (!n) {
         ++failedDeliveries;
         return;
       }
+      pendingReport = obs;
+      pendingPeer = peer;
       stageFrame(Type::Adv, p, n, now);
     } else {
       return;
@@ -248,8 +264,11 @@ void transmit(uint32_t now) {
     wirePos += n;
     lastProgress = now;
     if (wirePos == wireSize) {
-      if (sendingAdv)
+      if (sendingAdv) {
         ++health.sent;
+        if (pendingPeer && pendingPeer == peer)
+          duplicates.sent(pendingReport);
+      }
       wireSize = 0;
     }
   } else if (n < 0 || now - lastProgress > 200) {

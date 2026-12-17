@@ -1,5 +1,6 @@
 // Host-side future CI test. No Arduino or hardware dependencies.
 #include "../shared/ahrma/ScannerV1.h"
+#include "../u6/src/DuplicateFilter.h"
 #include <cassert>
 #include <initializer_list>
 
@@ -12,7 +13,70 @@ static Event deliver(Receiver& rx, const uint8_t* bytes, size_t n, Frame& frame,
   return result;
 }
 
+static void testDuplicates() {
+  ahrma::u6::DuplicateFilter filter;
+  Observation a{0, {1,2,3,4,5,6}, 0,0,-60,true,3,3,{2,1,6,2,10,4}};
+  assert(!filter.skip(a));
+  assert(!filter.skip(a)); // failed write, no commit
+  filter.sent(a);
+  a.rssi = -80;
+  a.capturedMs = 4999;
+  assert(filter.skip(a));
+  a.capturedMs = 5000;
+  assert(!filter.skip(a));
+  filter.sent(a);
+  Observation b = a;
+  b.data[5]++;
+  assert(!filter.skip(b));
+  filter.sent(b);
+  assert(!filter.skip(a)); // A -> B -> A
+  filter.sent(a);
+  b = a;
+  b.advLen = 6;
+  b.rspLen = 0;
+  assert(!filter.skip(b));
+  b = a;
+  b.eventType++;
+  assert(!filter.skip(b));
+  b = a;
+  b.addressType++;
+  assert(!filter.skip(b));
+  b = a;
+  b.mac[5]++;
+  assert(!filter.skip(b));
+  filter.reset();
+  assert(!filter.skip(a) && filter.suppressed == 1);
+  a.capturedMs = UINT32_MAX - 100;
+  filter.sent(a);
+  a.capturedMs = 4898;
+  assert(filter.skip(a));
+  a.capturedMs = 4899;
+  assert(!filter.skip(a));
+  filter.expire(6000, 1000);
+
+  auto alwaysPass = [&](Observation r) {
+    filter.sent(r);
+    assert(!filter.skip(r));
+  };
+  alwaysPass({1,{1},0,0,-50,true,4,0,{3,9,'A','H'}});
+  alwaysPass({1,{1},0,0,-50,true,3,4,{2,1,6,3,255,0x2d,3}});
+  alwaysPass({1,{1},0,0,-50,true,3,4,{2,1,6,3,0x16,0xab,0xfe}});
+  alwaysPass({1,{1},0,0,-50,true,4,0,{3,3,0xab,0xfe}});
+  alwaysPass({1,{1},0,0,-50,true,9,0,{8,9,'B','e','a','c','o','n','X'}});
+  alwaysPass({1,{0xe6,0x3d,0x0b,0x0c,0x16,0x91},0,0,-50,true,3,0,{2,1,6}});
+  alwaysPass({1,{1},0,0,-50,true,3,0,{6,1,6}}); // malformed
+  for (int i = 0; i <= 128; ++i) {
+    a.mac[5] = i;
+    a.capturedMs = 7000 + i;
+    filter.sent(a);
+  }
+  assert(filter.skip(a));
+  a.mac[5] = 0;
+  assert(!filter.skip(a));
+}
+
 int main() {
+  testDuplicates();
   const uint8_t adv[] = {2,1,6,3,9,'A','H',7,255,0x2d,3,0,0,0xfe,5};
   const uint8_t rsp[] = {13,255,0x2d,3,0,0,0xfe,5,0xa0,0xe6,0xf8,1,2,3};
   Observation in{1000, {0xa0,0xe6,0xf8,1,2,3}, 0,0,-61,true,15,14,{}};
