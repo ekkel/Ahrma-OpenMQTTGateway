@@ -1,6 +1,7 @@
 // Host-side future CI test. No Arduino or hardware dependencies.
 #include "../shared/ahrma/ScannerV1.h"
 #include "../u6/src/DuplicateFilter.h"
+#include "../u6/src/ScannerActivity.h"
 #include <cassert>
 #include <initializer_list>
 
@@ -52,11 +53,12 @@ static void testDuplicates() {
   assert(filter.skip(a));
   a.capturedMs = 4899;
   assert(!filter.skip(a));
-  filter.expire(6000, 1000);
+  filter.expire(11000, 1000);
+  assert(!filter.skip(a, true));
 
   auto alwaysPass = [&](Observation r) {
     filter.sent(r);
-    assert(!filter.skip(r));
+    assert(!filter.skip(r) && !filter.skip(r, true));
   };
   alwaysPass({1,{1},0,0,-50,true,4,0,{3,9,'A','H'}});
   alwaysPass({1,{1},0,0,-50,true,3,4,{2,1,6,3,255,0x2d,3}});
@@ -75,7 +77,36 @@ static void testDuplicates() {
   assert(!filter.skip(a));
 }
 
+static void testActivity() {
+  ahrma::u6::ScannerActivity a;
+  assert(a.lit(0, true, true) && !a.lit(500, true, false));
+  assert(!a.lit(125, false, true));
+  a.sent(0);
+  a.sent(40);
+  assert(!a.lit(49, true, true) && a.lit(50, true, true));
+  for (unsigned i = 2; i < 7; ++i) a.sent(i * 40);
+  assert(!a.loaded());
+  a.sent(280);
+  assert(a.loaded() && !a.lit(280, true, true));
+  a.tick(3280);
+  assert(!a.loaded());
+  a.sent(UINT32_MAX - 20);
+  assert(!a.lit(0, true, true) && a.lit(29, true, true));
+
+  ahrma::u6::DuplicateFilter f;
+  Observation r{0, {1,2,3,4,5,6}, 0,0,-60,true,3,0,{2,1,6}};
+  f.sent(r);
+  r.capturedMs = 5000;
+  assert(!f.skip(r) && f.skip(r, true));
+  r.data[2] = 5;
+  assert(!f.skip(r, true));
+  r.data[2] = 6;
+  r.capturedMs = 10000;
+  assert(!f.skip(r, true));
+}
+
 int main() {
+  testActivity();
   testDuplicates();
   const uint8_t adv[] = {2,1,6,3,9,'A','H',7,255,0x2d,3,0,0,0xfe,5};
   const uint8_t rsp[] = {13,255,0x2d,3,0,0,0xfe,5,0xa0,0xe6,0xf8,1,2,3};

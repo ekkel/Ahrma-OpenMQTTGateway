@@ -8,7 +8,7 @@ namespace u6 {
 class DuplicateFilter {
   using Report = v1::Observation;
   static constexpr size_t capacity = 128;
-  static constexpr uint32_t window = 5000;
+  static constexpr uint32_t window = 5000, busyWindow = 10000;
   struct Entry {
     Report report;
     bool valid;
@@ -74,15 +74,15 @@ class DuplicateFilter {
   // Periodic cleanup prevents an idle entry surviving a full millis() cycle.
   void expire(uint32_t now, uint32_t pendingAge) {
     for (auto& e : entries)
-      if (e.valid && now - e.report.capturedMs >= window + pendingAge) e.valid = false;
+      if (e.valid && now - e.report.capturedMs >= busyWindow + pendingAge) e.valid = false;
   }
 
-  bool skip(const Report& r) {
+  bool skip(const Report& r, bool loaded = false) {
     if (exempt(r)) return false;
     for (const auto& e : entries) {
       if (!e.valid || !sameSource(r, e.report)) continue;
       const auto& prev = e.report;
-      if (r.capturedMs - prev.capturedMs >= window || r.eventType != prev.eventType ||
+      if (r.capturedMs - prev.capturedMs >= (loaded ? busyWindow : window) || r.eventType != prev.eventType ||
           r.active != prev.active || r.advLen != prev.advLen || r.rspLen != prev.rspLen ||
           memcmp(r.data, prev.data, r.advLen + r.rspLen))
         return false;

@@ -9,6 +9,7 @@
 #include <esp_system.h>
 #include <ahrma/ScannerV1.h>
 #include "DuplicateFilter.h"
+#include "ScannerActivity.h"
 
 #if !defined(AHRMA_U6_SCANNER) || !defined(CONFIG_IDF_TARGET_ESP32)
 #error "Use the dedicated Ahrma V2.1 U6 scanner target"
@@ -119,6 +120,10 @@ size_t wireSize, wirePos;
 uint32_t lastProgress;
 bool enabled, sendingAdv;
 ahrma::u6::DuplicateFilter duplicates;
+ahrma::u6::ScannerActivity activity;
+constexpr int ledPin = 17;
+constexpr bool ledActiveHigh = true; // Verify polarity on Gateway 1.
+bool ledReady, ledOn;
 Observation pendingReport{};
 uint64_t pendingPeer;
 uint8_t retries;
@@ -169,6 +174,7 @@ void receive(uint32_t now) {
     if (peer != id) {
       ring.clear();
       duplicates.reset();
+      activity = {};
       pendingPeer = 0;
     }
     peer = id;
@@ -177,6 +183,7 @@ void receive(uint32_t now) {
   if (peer && now - lastReply >= 65000) {
     peer = 0;
     duplicates.reset();
+    activity = {};
     pendingPeer = 0;
     ring.clear();
     lastHello = now - 2000;
@@ -200,6 +207,7 @@ void supervise(uint32_t now) {
     return;
   ++health.restarts;
   duplicates.reset();
+  activity = {};
   pendingPeer = 0;
   retrySince = now;
   if (scan->start(0, false, false)) {
@@ -244,7 +252,7 @@ void transmit(uint32_t now) {
         ++failedDeliveries;
         return;
       }
-      if (duplicates.skip(obs))
+      if (duplicates.skip(obs, activity.loaded()))
         return;
       uint8_t p[78];
       size_t n = linkv1::packAdv(obs, p);
@@ -266,8 +274,10 @@ void transmit(uint32_t now) {
     if (wirePos == wireSize) {
       if (sendingAdv) {
         ++health.sent;
-        if (pendingPeer && pendingPeer == peer)
+        if (pendingPeer && pendingPeer == peer) {
           duplicates.sent(pendingReport);
+          activity.sent(now);
+        }
       }
       wireSize = 0;
     }
@@ -292,6 +302,9 @@ void setup() {
   const esp_partition_t* app = esp_ota_get_running_partition();
   if (!app || app->size != 0x330000 || (app->address != 0x10000 && app->address != 0x340000))
     return;
+  pinMode(ledPin, OUTPUT);
+  digitalWrite(ledPin, ledActiveHigh ? LOW : HIGH);
+  ledReady = true;
   if (!openUart())
     return;
   if (nvs_flash_init() == ESP_OK && NimBLEDevice::init(""))
@@ -324,11 +337,19 @@ void setup() {
 }
 
 void loop() {
+  const uint32_t now = millis();
+  activity.tick(now);
   if (enabled) {
-    uint32_t now = millis();
     receive(now);
     supervise(now);
     transmit(now);
+  }
+  if (ledReady) {
+    const bool on = activity.lit(now, enabled && health.mode == 1, peer != 0);
+    if (on != ledOn) {
+      digitalWrite(ledPin, on == ledActiveHigh ? HIGH : LOW);
+      ledOn = on;
+    }
   }
   vTaskDelay(1);
 }
