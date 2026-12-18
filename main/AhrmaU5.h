@@ -236,6 +236,19 @@ static void publishStatus() {
   doc["maintenance_us"] = metrics.maintenanceUs.mean();
   doc["enqueue_calls"] = metrics.enqueueUs.count;
   doc["enqueue_us"] = metrics.enqueueUs.mean();
+#ifdef AHRMA_U5_INDEX
+  // Phase totals in milliseconds per window. Keep existing per-call means in us.
+  doc["models_checked"] = metrics.examined;
+  doc["models_parsed"] = metrics.parsed;
+  doc["model_hits"] = metrics.hits;
+  doc["parse_errors"] = metrics.failures;
+  doc["select_ms"] = uint32_t(metrics.selectUs / 1000);
+  doc["parse_ms"] = uint32_t(metrics.parseUs / 1000);
+  doc["match_ms"] = uint32_t(metrics.matchUs / 1000);
+  doc["extract_ms"] = uint32_t(metrics.extractUs / 1000);
+  doc["epic_direct"] = metrics.direct;
+  doc["epic_us"] = metrics.direct ? uint32_t(metrics.directUs / metrics.direct) : 0;
+#endif
   if (!doc.overflowed() && enqueueJsonObject(doc))
     metrics = Window{};
   else

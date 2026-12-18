@@ -17,6 +17,10 @@ struct Timing {
 struct Window {
   Timing waitMs, processUs, decoderUs, maintenanceUs, enqueueUs;
   uint32_t expired = 0, maxDepth = 0;
+#ifdef AHRMA_U5_INDEX
+  uint32_t examined = 0, parsed = 0, hits = 0, failures = 0, direct = 0;
+  uint64_t selectUs = 0, parseUs = 0, matchUs = 0, extractUs = 0, directUs = 0;
+#endif
 };
 
 struct Maintenance {

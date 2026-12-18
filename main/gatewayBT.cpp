@@ -1493,6 +1493,52 @@ void reverseBytes(uint8_t* data, size_t length) {
 #  endif
 
 #  if BLEDecoder
+#    ifdef AHRMA_U5_INDEX
+static int indexedDecode(JsonObject& data) {
+  TheengsDecoder::Profile profile{};
+  const int result = decoder.decodeIndexed(data, &profile);
+  auto& stats = AhrmaU5::metrics;
+  stats.examined += profile.examined;
+  stats.parsed += profile.parsed;
+  stats.hits += profile.hits;
+  stats.failures += profile.failures;
+  stats.selectUs += profile.selectUs;
+  stats.parseUs += profile.parseUs;
+  stats.matchUs += profile.matchUs;
+  stats.extractUs += profile.extractUs;
+  return result;
+}
+
+// Called after MAC/list/RSSI filtering. Never bypass a possible Theengs match,
+// presence handling, external decoding or the user's sensors-only policy.
+static bool directEpicDrive(JsonObject& data, const BTAdvertisement& ad) {
+  if (!BTConfig.pubAdvData || BTConfig.pubOnlySensors || BTConfig.presenceEnable ||
+      BTConfig.extDecoderEnable || ad.haveServiceData() ||
+      strncasecmp(data["id"] | "", "A0:E6:F8:", 9) ||
+      strcmp(data["name"] | "", "AH") ||
+      strncmp(data["manufacturerdata"] | "", "2d03", 4))
+    return false;
+  const uint32_t start = micros();
+  if (decoder.hasCandidate(data)) return false;
+  DynamicJsonDocument message(JSON_MSG_BUFFER);
+  if (!prepareJumboMessage(message, data, ad, true) || !message.containsKey("epicdrive"))
+    return false;
+  JsonObject out = message.as<JsonObject>();
+  buildTopicFromId(out, subjectBTtoMQTT);
+  if (message.overflowed() || measureJson(message) >= JSON_MSG_BUFFER_MAX)
+    return false;
+  ++AhrmaU5::metrics.direct;
+  AhrmaU5::metrics.directUs += micros() - start;
+  const uint32_t enqueueStart = micros();
+  if (!enqueueJsonObject(out, QueueSemaphoreTimeOutTask))
+    ++AhrmaU5::publishErrors;
+  AhrmaU5::metrics.enqueueUs.add(micros() - enqueueStart);
+  return true; // Never enqueue a second time on backpressure.
+}
+#    else
+static int indexedDecode(JsonObject& data) { return decoder.decodeBLEJson(data); }
+#    endif
+
 void process_bledata(JsonObject& BLEdata) {
 #  ifndef AHRMA_U5_NETWORK
   yield(); // U5 already delays one tick per sample in decodeTask.
@@ -1506,7 +1552,7 @@ void process_bledata(JsonObject& BLEdata) {
 #  ifdef AHRMA_U5_NETWORK
   const uint32_t decodeStart = micros();
 #  endif
-  int model_id = BTConfig.extDecoderEnable ? -1 : decoder.decodeBLEJson(BLEdata);
+  int model_id = BTConfig.extDecoderEnable ? -1 : indexedDecode(BLEdata);
 #  ifdef AHRMA_U5_NETWORK
   if (!BTConfig.extDecoderEnable)
     AhrmaU5::metrics.decoderUs.add(micros() - decodeStart);
@@ -1724,7 +1770,7 @@ void process_bledata(JsonObject& BLEdata) {
 #      ifdef AHRMA_U5_NETWORK
     const uint32_t retryStart = micros();
 #      endif
-    model_id = BTConfig.extDecoderEnable ? -1 : decoder.decodeBLEJson(BLEdata);
+    model_id = BTConfig.extDecoderEnable ? -1 : indexedDecode(BLEdata);
 #      ifdef AHRMA_U5_NETWORK
     if (!BTConfig.extDecoderEnable)
       AhrmaU5::metrics.decoderUs.add(micros() - retryStart);
@@ -1813,6 +1859,9 @@ void process_bledata(JsonObject& BLEdata) {
 }
 void PublishDeviceData(JsonObject& BLEdata, const BTAdvertisement& advertisement) {
   if (abs((int)BLEdata["rssi"] | 0) < abs(BTConfig.minRssi)) { // process only the devices close enough
+#    ifdef AHRMA_U5_INDEX
+    if (directEpicDrive(BLEdata, advertisement)) return;
+#    endif
     // Decode the payload
     process_bledata(BLEdata);
     // If the device is a random MAC and pubRandomMACs is false we don't publish this payload
