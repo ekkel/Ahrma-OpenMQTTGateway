@@ -3,6 +3,7 @@
 #include <driver/uart.h>
 #include <esp_mac.h>
 #include <esp_random.h>
+#include "AhrmaU5Metrics.h"
 
 #if !defined(CONFIG_IDF_TARGET_ESP32) || defined(AHRMA_U6_RX_DIAGNOSTICS) || defined(AHRMA_U6_ACK_TRIAL) || defined(ZgatewaySERIAL) || defined(USE_BLUFI)
 #  error "Ahrma U5 needs exclusive UART2 and no local radio"
@@ -39,6 +40,7 @@ static uint32_t txSequence;
 static bool routed;
 static uint32_t malformed, stale, jsonErrors, skipped, publishErrors; // Decoder task only.
 
+static Window metrics;
 static bool openLink() {
   const uint8_t expected[] = {0x34, 0x86, 0x5d, 0x22, 0x08, 0x48};
   uint8_t mac[6];
@@ -215,6 +217,28 @@ static void publishStatus() {
   doc["origin"] = "/U6toMQTT/availability";
   doc["state"] = names[static_cast<unsigned>(s.state)];
   if (!enqueueJsonObject(doc))
+    ++publishErrors;
+
+  // Separate document to preserve the existing scanner status and its capacity.
+  doc.clear();
+  doc["origin"] = "/U5toMQTT/performance";
+  doc["uptime_ms"] = millis();
+  doc["processed"] = metrics.processUs.count;
+  doc["expired"] = metrics.expired;
+  doc["depth_peak"] = metrics.maxDepth;
+  doc["wait_ms"] = metrics.waitMs.mean();
+  doc["wait_max_ms"] = metrics.waitMs.peak;
+  doc["process_us"] = metrics.processUs.mean();
+  doc["process_max_us"] = metrics.processUs.peak;
+  doc["decoder_calls"] = metrics.decoderUs.count;
+  doc["decoder_us"] = metrics.decoderUs.mean();
+  doc["maintenance_calls"] = metrics.maintenanceUs.count;
+  doc["maintenance_us"] = metrics.maintenanceUs.mean();
+  doc["enqueue_calls"] = metrics.enqueueUs.count;
+  doc["enqueue_us"] = metrics.enqueueUs.mean();
+  if (!doc.overflowed() && enqueueJsonObject(doc))
+    metrics = Window{};
+  else
     ++publishErrors;
 }
 } // namespace AhrmaU5

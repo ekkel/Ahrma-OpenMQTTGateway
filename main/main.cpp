@@ -32,6 +32,9 @@
 #include <queue>
 
 #include "LEDManager.h"
+#ifdef AHRMA_U5_NETWORK
+#  include <esp_mac.h>
+#endif
 #include "TheengsCommon.h"
 #include "TheengsUtils.h"
 
@@ -753,7 +756,12 @@ bool pubMQTT(const char* topic, const char* payload, bool retainFlag) {
     }
 #endif
     if (mqtt && mqtt->connected()) {
+#ifdef AHRMA_U5_NETWORK
+      // Do not stream every BLE payload to Serial while holding xMqttMutex.
+      THEENGS_LOG_TRACE(F("[ OMG->MQTT ] topic: %s msg: %s " CR), topic, payload);
+#else
       THEENGS_LOG_NOTICE(F("[ OMG->MQTT ] topic: %s msg: %s " CR), topic, payload);
+#endif
       res = mqtt->publish(topic, payload, 0, retainFlag);
     } else {
       THEENGS_LOG_WARNING(F("MQTT not connected, aborting the publication" CR));
@@ -762,7 +770,11 @@ bool pubMQTT(const char* topic, const char* payload, bool retainFlag) {
     xSemaphoreGive(xMqttMutex);
 #endif
   } else {
+#ifdef AHRMA_U5_NETWORK
+    THEENGS_LOG_TRACE(F("[ OMG->MQTT deactivated or offline] topic: %s msg: %s " CR), topic, payload);
+#else
     THEENGS_LOG_NOTICE(F("[ OMG->MQTT deactivated or offline] topic: %s msg: %s " CR), topic, payload);
+#endif
   }
   return res;
 }
@@ -2672,9 +2684,33 @@ void reportU5Queue() {
 }
 #endif
 
+#ifdef AHRMA_U5_NETWORK
+// Original network state 2 writes HIGH, state 5 writes LOW. Independent of
+// the generic GPIO2 LED and Ethernet. Only Gateway 1 may drive this pin.
+static void updateAhrmaWifiLed() {
+  constexpr uint8_t pin = 13;
+  static const bool allowed = []() {
+    const uint8_t expected[] = {0x34, 0x86, 0x5d, 0x22, 0x08, 0x48};
+    uint8_t mac[6];
+    return esp_efuse_mac_get_default(mac) == ESP_OK && !memcmp(mac, expected, sizeof(mac));
+  }();
+  if (!allowed) return;
+  static int previous = -1;
+  static uint32_t last;
+  const uint32_t now = millis();
+  if (previous >= 0 && now - last < 250) return;
+  last = now;
+  const int level = WiFi.status() == WL_CONNECTED ? HIGH : LOW;
+  if (previous < 0) pinMode(pin, OUTPUT);
+  if (previous != level) digitalWrite(pin, level);
+  previous = level;
+}
+#endif
+
 void loop() {
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "loop";
+  updateAhrmaWifiLed();
 #endif
 #ifndef ESPWifiManualSetup
   checkButton(); // check if a reset of wifi/mqtt settings is asked

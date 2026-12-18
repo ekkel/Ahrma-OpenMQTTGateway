@@ -52,3 +52,11 @@ Rollback: revert the local filter integration or use the previously verified U6 
 GPIO17 is enabled only after MAC and slot checks. Assume active high pending verification. Toggle every 125 ms on scanner/startup failure, every 500 ms while scanning without a peer. With a valid U5 session, light continuously except for 50 ms dips at least 250 ms apart after complete ADV writes to UART. This does not confirm MQTT delivery.
 
 Eight or more completed ADV writes in a fixed one-second bucket extend the repeat window to 10 seconds for three seconds after the last qualifying write. This estimates traffic, not U5 queue depth. Exemptions and changed payloads still pass. Identical devices may update RSSI less often. No new queue or wire fields. Compare U5 stale fraction and useful reports per minute under comparable load before adopting the thresholds.
+
+### U5 local performance and WiFi indicator experiment
+
+Only the network target changes. Keep the 64-record FIFO, one-tick yield, 1000 ms stale limit, decoder selection, raw fields and bounded publish queue. Check tracker and BC08 timeouts at most once per 250 ms after valid reports. Classification uses 32 fixed slots keyed by model. A collision triggers a fresh lookup. A single service uses the original JSON document. Multiple services still get independent copies. Full MQTT payload logs move to TRACE.
+
+The additional U5toMQTT/performance message follows scanner status, normally every 30 s. Each window ends when its report enters the local publish queue. Use uptime_ms deltas. processed counts valid advertisements submitted to processing, including filtered devices. expired counts stale samples. depth_peak samples remaining FIFO depth after dequeue. wait_ms includes expired samples. process_us covers processing including decoder and enqueue but excludes maintenance. decoder_us, maintenance_us and enqueue_us are means per call. Enqueue includes JUMBO enrichment and excludes network delivery. Durations are elapsed time including scheduling. Do not sum overlapping measurements.
+
+Gateway 1 U5 only, GPIO13 follows WiFi association, HIGH connected and LOW disconnected, polled at most four times per second. GPIO14 and the Ethernet clock are unchanged. Physical mapping and polarity need visual confirmation. Roll back to the previously verified 4659ead U5 app if required. No U6 change needed.

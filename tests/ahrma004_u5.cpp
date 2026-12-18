@@ -2,8 +2,28 @@
 #include "../main/AhrmaObservation.h"
 #include "../shared/ahrma/U5Link.h"
 #include <cassert>
+#include "../main/AhrmaU5Metrics.h"
+
+static void testU5Metrics() {
+  AhrmaU5::Timing timing;
+  assert(timing.mean() == 0);
+  timing.add(10);
+  timing.add(40);
+  assert(timing.mean() == 25 && timing.peak == 40);
+  AhrmaU5::Maintenance schedule;
+  assert(!schedule.due(249) && schedule.due(250) && !schedule.due(251));
+  assert(schedule.due(UINT32_MAX - 100));
+  assert(!schedule.due(148) && schedule.due(149));
+  AhrmaU5::TrackerCache cache;
+  int calls = 0;
+  auto lookup = [&](int id) { ++calls; return id == 1; };
+  assert(cache.tracker(1, lookup) && cache.tracker(1, lookup) && calls == 1);
+  assert(!cache.tracker(33, lookup) && cache.tracker(1, lookup) && calls == 3);
+  assert(!cache.tracker(-1, lookup));
+}
 
 int main() {
+  testU5Metrics();
   using namespace ahrma::v1;
   U5Link link;
   Observation obs{};

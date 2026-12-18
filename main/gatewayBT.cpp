@@ -497,10 +497,19 @@ void updateDevicesStatus() {
     // Check for tracker status
     bool isTracker = false;
 #  if BLEDecoder
+#    ifdef AHRMA_U5_NETWORK
+    if (!p->lastUpdate) continue;
+    static AhrmaU5::TrackerCache cache;
+    isTracker = cache.tracker(p->sensorModel_id, [](int model) {
+      const std::string tag = decoder.getTheengAttribute(model, "tag");
+      return tag.length() >= 4 && checkIfIsTracker(tag[3]);
+    });
+#    else
     std::string tag = decoder.getTheengAttribute(p->sensorModel_id, "tag");
     if (tag.length() >= 4) {
       isTracker = checkIfIsTracker(tag[3]);
     }
+#    endif
     // Device tracker devices
     if (isTracker) { // We apply the offline status only for tracking device, can be extended further to all the devices
       if ((p->lastUpdate != 0) && (p->lastUpdate < (now - BTConfig.presenceAwayTimer) && (now > BTConfig.presenceAwayTimer)) &&
@@ -686,12 +695,16 @@ class ScanCallbacks : public NimBLEScanCallbacks {
 
 #  endif
 std::string convertServiceData(std::string deviceServiceData) {
+#  ifdef AHRMA_U5_NETWORK
+  return ahrma::hexBytes(reinterpret_cast<const uint8_t*>(deviceServiceData.data()), deviceServiceData.size());
+#  else
   int serviceDataLength = (int)deviceServiceData.length();
   char spr[2 * serviceDataLength + 1];
   for (int i = 0; i < serviceDataLength; i++) sprintf(spr + 2 * i, "%.2x", (unsigned char)deviceServiceData[i]);
   spr[2 * serviceDataLength] = 0;
   THEENGS_LOG_TRACE(F("Converted service data (%d) to %s" CR), serviceDataLength, spr);
   return spr;
+#  endif
 }
 
 bool checkIfIsTracker(char ch) {
@@ -828,6 +841,18 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
     if (advertisedDevice->haveServiceData()) {
       int serviceDataCount = advertisedDevice->getServiceDataCount();
       THEENGS_LOG_TRACE(F("Get services data number: %d" CR), serviceDataCount);
+#  ifdef AHRMA_U5_NETWORK
+      // Only multiple service records need independent copies of the base data.
+      if (serviceDataCount == 1) {
+        BLEdata["servicedata"] = convertServiceData(advertisedDevice->getServiceData(0));
+        BLEdata["servicedatauuid"] = serviceUuid(*advertisedDevice, 0);
+        if (!BLEdataBuffer.overflowed())
+          PublishDeviceData(BLEdata, *advertisedDevice);
+        else
+          ++AhrmaU5::jsonErrors;
+        return;
+      }
+#  endif
       for (int j = 0; j < serviceDataCount; j++) {
         StaticJsonDocument<JSON_MSG_BUFFER> BLEdataBufferTemp;
         BLEdataBufferTemp.set(BLEdataBuffer);
@@ -851,7 +876,9 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
   } else {
     THEENGS_LOG_TRACE(F("Filtered MAC device" CR));
   }
+#  ifndef AHRMA_U5_NETWORK
   updateDevicesStatus();
+#  endif
 }
 
 #  ifndef AHRMA_U5_NETWORK
@@ -1071,6 +1098,8 @@ void setupBTTasksAndBLE() {
 #  else
 extern void reportU5Queue();
 static void decodeTask(void*) {
+  AhrmaU5::Maintenance maintenance;
+  auto& stats = AhrmaU5::metrics;
   for (;;) {
     // Let loop() run on core 1 even with continuous UART traffic.
     vTaskDelay(1);
@@ -1084,14 +1113,26 @@ static void decodeTask(void*) {
       ++AhrmaU5::skipped;
       continue;
     }
-    if (millis() - sample.arrival > 1000) {
+    const uint32_t wait = millis() - sample.arrival;
+    stats.waitMs.add(wait);
+    const uint32_t depth = uxQueueMessagesWaiting(AhrmaU5::samples);
+    if (depth > stats.maxDepth) stats.maxDepth = depth;
+    if (wait > 1000) {
+      ++stats.expired;
       ++AhrmaU5::stale;
       continue;
     }
     ahrma::Advertisement ad(sample.record);
-    if (ad.valid())
+    if (ad.valid()) {
+      const uint32_t start = micros();
       processAdvertisement(&ad);
-    else
+      stats.processUs.add(micros() - start);
+      if (maintenance.due(millis())) {
+        const uint32_t check = micros();
+        updateDevicesStatus();
+        stats.maintenanceUs.add(micros() - check);
+      }
+    } else
       ++AhrmaU5::malformed;
   }
 }
@@ -1453,14 +1494,23 @@ void reverseBytes(uint8_t* data, size_t length) {
 
 #  if BLEDecoder
 void process_bledata(JsonObject& BLEdata) {
-  yield(); // Necessary to let the loop run in case of connectivity issues
+#  ifndef AHRMA_U5_NETWORK
+  yield(); // U5 already delays one tick per sample in decodeTask.
+#  endif
   if (!BLEdata.containsKey("id")) {
     THEENGS_LOG_ERROR(F("No mac address in the payload" CR));
     return;
   }
   const char* mac = BLEdata["id"].as<const char*>();
   THEENGS_LOG_TRACE(F("Processing BLE data %s" CR), BLEdata["id"].as<const char*>());
+#  ifdef AHRMA_U5_NETWORK
+  const uint32_t decodeStart = micros();
+#  endif
   int model_id = BTConfig.extDecoderEnable ? -1 : decoder.decodeBLEJson(BLEdata);
+#  ifdef AHRMA_U5_NETWORK
+  if (!BTConfig.extDecoderEnable)
+    AhrmaU5::metrics.decoderUs.add(micros() - decodeStart);
+#  endif
   int mac_type = BLEdata["mac_type"].as<int>();
 
 #    if BLEDecryptor
@@ -1671,7 +1721,14 @@ void process_bledata(JsonObject& BLEdata) {
 
     // Print before and after decoder post decryption
     // serializeJsonPretty(BLEdata, Serial);
+#      ifdef AHRMA_U5_NETWORK
+    const uint32_t retryStart = micros();
+#      endif
     model_id = BTConfig.extDecoderEnable ? -1 : decoder.decodeBLEJson(BLEdata);
+#      ifdef AHRMA_U5_NETWORK
+    if (!BTConfig.extDecoderEnable)
+      AhrmaU5::metrics.decoderUs.add(micros() - retryStart);
+#      endif
     // serializeJsonPretty(BLEdata, Serial);
     THEENGS_LOG_TRACE(F("[BLEDecryptor] Decrypted model_id %d" CR), model_id);
 
@@ -1793,7 +1850,13 @@ void PublishDeviceData(JsonObject& BLEdata, const BTAdvertisement& advertisement
     // If the device is not a sensor and pubOnlySensors is true we don't publish this payload
     if (!BTConfig.pubOnlySensors || BLEdata.containsKey("model") || !BLEDecoder) { // Identified device
       buildTopicFromId(BLEdata, subjectBTtoMQTT);
+#    ifdef AHRMA_U5_NETWORK
+      const uint32_t enqueueStart = micros();
+#    endif
       enqueueDeviceMessage(BLEdata, advertisement);
+#    ifdef AHRMA_U5_NETWORK
+      AhrmaU5::metrics.enqueueUs.add(micros() - enqueueStart);
+#    endif
     } else {
       THEENGS_LOG_NOTICE(F("Not a sensor device filtered" CR));
       return;
