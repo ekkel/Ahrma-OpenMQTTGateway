@@ -147,8 +147,10 @@ if __name__ == "__main__":
         args.out.mkdir(parents=True, exist_ok=False)
         (args.out.parent / "vectors.h").write_bytes(b"\n".join(fixtures))
         for key, data in files.items():
-            if key.startswith(("src/", "scripts/", "tests/BLE/")) or key in ("library.json", "LICENSE", "LICENSE.txt"):
+            if key.startswith(("src/", "include/", "scripts/", "tests/BLE/")) or key in ("library.json", "LICENSE", "LICENSE.txt"):
                 dest = args.out / key
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
+        if not (args.out / "include/shared/theengs.h").is_file():
+            raise ValueError("Missing header for decoder_c.cpp")
     print("Validated Theengs 2.5.0 and 151 ordered model guards")
