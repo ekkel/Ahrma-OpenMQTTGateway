@@ -762,7 +762,13 @@ static bool prepareJumboMessage(DynamicJsonDocument& message, JsonObject& data, 
 
 static void enqueueDeviceMessage(JsonObject& data, const BTAdvertisement& advertisement) {
 #  ifdef AHRMA_JUMBO_DIAGNOSTICS
-  if (BTConfig.pubAdvData && strncasecmp(advertisement.getAddress().toString().c_str(), "A0:E6:F8:", 9) == 0) {
+  // Keep the original raw capture policy even for unnamed/unknown legacy frames.
+  bool diagnostics = BTConfig.pubAdvData &&
+                     strncasecmp(advertisement.getAddress().toString().c_str(), "A0:E6:F8:", 9) == 0;
+#    ifdef AHRMA_EPICDRIVE_DECODER
+  diagnostics = diagnostics || (BTConfig.pubAdvData && EpicDrive::isCandidate(advertisement));
+#    endif
+  if (diagnostics) {
     DynamicJsonDocument message(JSON_MSG_BUFFER);
     bool ready = prepareJumboMessage(message, data, advertisement, true);
 #    ifdef AHRMA_EPICDRIVE_DECODER
@@ -1514,9 +1520,7 @@ static int indexedDecode(JsonObject& data) {
 static bool directEpicDrive(JsonObject& data, const BTAdvertisement& ad) {
   if (!BTConfig.pubAdvData || BTConfig.pubOnlySensors || BTConfig.presenceEnable ||
       BTConfig.extDecoderEnable || ad.haveServiceData() ||
-      strncasecmp(data["id"] | "", "A0:E6:F8:", 9) ||
-      strcmp(data["name"] | "", "AH") ||
-      strncmp(data["manufacturerdata"] | "", "2d03", 4))
+      !EpicDrive::isCandidate(ad))
     return false;
   const uint32_t start = micros();
   if (decoder.hasCandidate(data)) return false;

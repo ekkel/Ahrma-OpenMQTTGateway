@@ -25,6 +25,14 @@ inline bool hasCompany(const std::string& field) {
   return field.size() >= 2 && field[0] == 0x2d && field[1] == 0x03;
 }
 
+// A candidate merits raw diagnostics even if its layout is unknown.
+// append() still validates lengths, variant, paired bytes and embedded address.
+template <class Advertisement>
+inline bool isCandidate(const Advertisement& device) {
+  return device.getManufacturerDataCount() && device.getName() == "AH" &&
+         hasCompany(device.getManufacturerData(0));
+}
+
 inline void appendMeasurements(JsonObject out, const uint8_t* b, bool hasTemperatureAlerts) {
   // Signed half-degree offset. Omit out-of-range values but keep the raw byte.
   const int halfDegrees = b[4] < 128 ? b[4] : int(b[4]) - 256;

@@ -5,7 +5,7 @@ import unittest
 
 def reference(values, mac="a0e6f8010203", name="AH"):
     addr = bytes.fromhex(mac)
-    if len(addr) != 6 or not addr.startswith(bytes.fromhex("a0e6f8")) or name != "AH":
+    if len(addr) != 6 or name != "AH":
         return None
     if len(values) not in (1, 2):
         return None
@@ -50,6 +50,20 @@ def reference(values, mac="a0e6f8010203", name="AH"):
 class Vectors(unittest.TestCase):
     short = "2d0303ffed7f341205"
     long = "2d0303ffed7fa0e6f8010203341205"
+
+    def test_prefix_independent(self):
+        short = "2d0300d2f504"
+        for prefix in ("247189", "98072d", "cc78ab", "021122"):
+            mac = prefix + "010203"
+            pair = [short, short + mac]
+            expected = reference([short], mac)
+            self.assertEqual(expected["temperature_c"], 14.5)
+            self.assertEqual(reference(pair, mac), expected)
+            self.assertEqual(reference(pair[::-1], mac), expected)
+            self.assertIsNone(reference(pair, prefix + "010204"))
+            self.assertIsNone(reference([short], mac, "MOKO"))
+            self.assertIsNone(reference(["ff0300d2f504"], mac))
+            self.assertEqual(reference([self.short], mac), reference([self.short]))
 
     def test_measured(self):
         for suffix, temp in (("f201", 13), ("fb01", 17.5), ("ff00", 19.5),
@@ -135,7 +149,7 @@ class Vectors(unittest.TestCase):
                        [self.long, self.short[:-2] + "06"], [self.short] * 3):
             self.assertIsNone(reference(values))
         self.assertIsNone(reference([self.long], mac="a0e6f8010204"))
-        self.assertIsNone(reference([self.short], mac="112233445566"))
+        self.assertIsNone(reference([self.short], mac="1122334455"))
         self.assertIsNone(reference([self.short], name="MOKO"))
 
 
