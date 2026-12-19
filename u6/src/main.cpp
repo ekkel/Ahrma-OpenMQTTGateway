@@ -1,4 +1,4 @@
-// Gateway 1, U6 only. Standalone scanner, no network stack or update commands.
+// Approved V2.1 boards, U6 only. Standalone scanner, no network stack or update commands.
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <driver/uart.h>
@@ -8,6 +8,7 @@
 #include <nvs_flash.h>
 #include <esp_system.h>
 #include <ahrma/ScannerV1.h>
+#include <ahrma/Boards.h>
 #include "DuplicateFilter.h"
 #include "ScannerActivity.h"
 
@@ -21,7 +22,6 @@ using linkv1::Observation;
 using linkv1::Type;
 constexpr uart_port_t port = UART_NUM_1;
 constexpr int txPin = 19, rxPin = 18;
-constexpr uint8_t expectedMac[] = {0x78, 0xe3, 0x6d, 0x5c, 0x63, 0x28};
 constexpr size_t capacity = 64;
 constexpr uint32_t maxAgeMs = 1000;
 
@@ -297,7 +297,7 @@ void transmit(uint32_t now) {
 
 void setup() {
   uint8_t mac[6];
-  if (esp_efuse_mac_get_default(mac) != ESP_OK || memcmp(mac, expectedMac, 6))
+  if (esp_efuse_mac_get_default(mac) != ESP_OK || !ahrma::approvedRole(ahrma::approvedBoards, mac, true))
     return; // Do not touch U5's Ethernet pins or any other board.
   const esp_partition_t* app = esp_ota_get_running_partition();
   if (!app || app->size != 0x330000 || (app->address != 0x10000 && app->address != 0x340000))

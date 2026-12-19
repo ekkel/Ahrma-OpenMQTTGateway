@@ -35,6 +35,13 @@
 #ifdef AHRMA_U5_NETWORK
 #  include "AhrmaU5Profile.h"
 #endif
+#ifdef AHRMA_RECOVERY
+#  include "AhrmaRecovery.h"
+#  include <esp_system.h>
+#  include <esp_random.h>
+#  include <esp_wifi.h>
+static AhrmaRecovery::State recovery;
+#endif
 #include "TheengsCommon.h"
 #include "TheengsUtils.h"
 
@@ -1091,6 +1098,10 @@ void setupMQTT() {
   mqtt->connected_callback = [] {
 #  ifdef AHRMA_U5_NETWORK
     ++U5Publish::connects;
+#    ifdef AHRMA_RECOVERY
+    recovery.connected(millis());
+    timer_sys_measures = 0; // Refresh SYS even after a long offline boot.
+#    endif
 #  endif
 #  ifdef AHRMA_U6_ACK_TRIAL
     AhrmaU6::resetSession();
@@ -1180,6 +1191,22 @@ void setupMQTT() {
       return;
     }
 
+#  ifdef AHRMA_RECOVERY
+    // Do not block the main loop, restart U5 or write flash for a broker outage.
+    // Rebuild a different validated client on the next loop, never in its callback.
+    ++recovery.brokerFailures;
+    recovery.broker.defer(millis(), 1000);
+    if (failure_number_mqtt > maxRetryWatchDog) {
+      failure_number_mqtt = 0;
+      for (int offset = 1; offset < cnt_parameters_array_size; ++offset) {
+        const int next = (cnt_index + offset) % cnt_parameters_array_size;
+        if (!cnt_parameters_array[next].validConnection) continue;
+        cnt_index = next;
+        mqttSetupPending = true;
+        break;
+      }
+    }
+#  else
     delayWithOTA(10000);
 
     if (failure_number_mqtt > maxRetryWatchDog) {
@@ -1214,6 +1241,7 @@ void setupMQTT() {
       }
       ESPRestart(1);
     }
+#  endif
   };
 
   mqtt->subscribe(String(mqtt_topic) + gateway_name + subjectMQTTtoX, receivingDATA, mqtt_max_payload_size);
@@ -1409,6 +1437,23 @@ void updateAndHandleLEDsTask() {
 #  include "AhrmaU6.h"
 #endif
 
+#ifdef AHRMA_RECOVERY
+static void setAhrmaNames() {
+  // The full station identity distinguishes boards from the same batch.
+  uint8_t mac[6];
+  if (esp_efuse_mac_get_default(mac) != ESP_OK) return;
+  snprintf(WifiManager_ssid, sizeof(WifiManager_ssid), "AHRMA_%02X%02X%02X%02X%02X%02X",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  snprintf(ota_hostname, sizeof(ota_hostname), "ahrma-%02x%02x%02x%02x%02x%02x",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+static bool hasStationProfile() {
+  wifi_config_t profile{};
+  return esp_wifi_get_config(WIFI_IF_STA, &profile) == ESP_OK && profile.sta.ssid[0] != 0;
+}
+#endif
+
 void setup() {
   //Launch serial for debugging purposes
   Serial.begin(SERIAL_BAUD);
@@ -1525,15 +1570,40 @@ void setup() {
   extern void setupWiFiFromBuild();
   setupWiFiFromBuild();
 #else
+#  ifdef AHRMA_RECOVERY
+  setAhrmaNames();
+  WiFi.setHostname(ota_hostname);
+#  else
   WiFi.setHostname(gateway_name);
+#  endif
   WiFi.mode(WIFI_STA);
+#  ifdef AHRMA_RECOVERY
+  recovery.boot = esp_random();
+  // Existing custom MQTT names take precedence when loaded below.
+  if (WifiManager_ssid[0])
+    snprintf(gateway_name, sizeof(gateway_name), "%s", WifiManager_ssid);
+#  endif
   if (loadConfigFromFlash()) { // Config present
     THEENGS_LOG_NOTICE(F("Config loaded from flash" CR));
 #  ifdef ESP32_ETHERNET
     setup_ethernet_esp32();
 #  endif
     // If not in failSafeMode and no connection to the network with Ethernet, launch the wifi manager
-    if (!failSafeMode && !ethConnected) setupWiFiManager();
+    if (!failSafeMode && !ethConnected) {
+#  ifdef AHRMA_RECOVERY
+      // An unavailable AP on a provisioned unit is not a provisioning request.
+      if (hasStationProfile()) {
+        if (!SYSConfig.offline) {
+          WiFi.begin();
+          ++recovery.wifiAttempts;
+          recovery.wifi.defer(millis(), 5000);
+        }
+      } else
+#  endif
+      {
+        setupWiFiManager();
+      }
+    }
   } else { // No config in flash
 #  ifdef ESP32_ETHERNET
     setup_ethernet_esp32();
@@ -1571,7 +1641,9 @@ void setup() {
   THEENGS_LOG_TRACE(F("OpenMQTTGateway validate cert: %s" CR), cnt_parameters_array[cnt_index].isCertValidate ? "true" : "false");
 #endif
 
+#ifndef AHRMA_RECOVERY
   setOTA();
+#endif
 
 #if defined(ZwebUI) && defined(ESP32)
   WebUISetup();
@@ -2337,7 +2409,9 @@ bool loadConfigFromFlash() {
 void setupWiFiManager() {
   delay(10);
 
-#  ifdef USE_MAC_AS_GATEWAY_NAME
+#  ifdef AHRMA_RECOVERY
+  setAhrmaNames();
+#  elif defined(USE_MAC_AS_GATEWAY_NAME)
   String s = WiFi.macAddress();
   snprintf(WifiManager_ssid, MAC_NAME_MAX_LEN, "%s_%.2s%.2s", Gateway_Short_Name, s.c_str(), s.c_str() + 3);
   strcpy(ota_hostname, WifiManager_ssid);
@@ -2435,7 +2509,7 @@ void setupWiFiManager() {
 
   if (!SYSConfig.offline && !wifi_reconnect_bypass()) // if we didn't connect with saved credential we start Wifimanager web portal
   {
-    THEENGS_LOG_NOTICE(F("Connect your phone to WIFI AP: %s with PWD: %s" CR), WifiManager_ssid, ota_pass);
+    THEENGS_LOG_NOTICE(F("Configuration AP: %s" CR), WifiManager_ssid);
     gatewayState = GatewayState::ONBOARDING;
     //fetches ssid and pass and tries to connect
     //if it does not connect it starts an access point with the specified name
@@ -2613,6 +2687,9 @@ void WiFiEvent(WiFiEvent_t event) {
       gatewayState = GatewayState::NTWK_CONNECTED;
       ethConnected = true;
       break;
+#  ifdef AHRMA_RECOVERY
+    case ARDUINO_EVENT_ETH_LOST_IP:
+#  endif
     case ARDUINO_EVENT_ETH_DISCONNECTED:
       THEENGS_LOG_WARNING(F("Ethernet Disconnected" CR));
       ethConnected = false;
@@ -2718,11 +2795,26 @@ void loop() {
 #ifdef ESP8266
   updateAndHandleLEDsTask(); // With ESP8266 we need to update the LEDs in the loop
 #endif
+#ifdef AHRMA_RECOVERY
+  // Handle socket changes on loop(), outside the Ethernet event task.
+  if (recovery.update(ethConnected, WiFi.status() == WL_CONNECTED)) {
+    if (eClient) eClient->stop();
+    mqttSetupPending = true;
+  }
+#endif
   if (!SYSConfig.offline) { // Online mode
+#ifdef AHRMA_RECOVERY
+    if (mqttSetupPending && recovery.path != AhrmaRecovery::Path::Down &&
+        recovery.broker.due(millis())) {
+      mqttSetupPending = false;
+      setupMQTT();
+    }
+#else
     if (mqttSetupPending) {
       setupMQTT();
       mqttSetupPending = false;
     }
+#endif
     // When online the MQTT connection callback release the processes
   }
   if (firstStart) {
@@ -2753,9 +2845,17 @@ void loop() {
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "ota";
 #endif
+#ifdef AHRMA_RECOVERY
+    // Do not register mDNS and OTA while a cold boot still has no address.
+    static bool otaStarted = false;
+    if (!otaStarted) {
+      setOTA();
+      otaStarted = true;
+    }
+#endif
     ArduinoOTA.handle();
     failure_number_ntwk = 0;
-    if (now > (timer_sys_checks + (TimeBetweenCheckingSYS * 1000)) || !timer_sys_checks) {
+    if (uint32_t(now - timer_sys_checks) >= TimeBetweenCheckingSYS * 1000UL || !timer_sys_checks) {
 #if message_UTCtimestamp || message_unixtimestamp
       TheengsUtils::syncNTP();
 #endif
@@ -2775,11 +2875,16 @@ void loop() {
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "mqtt-loop";
 #endif
+#ifdef AHRMA_RECOVERY
+    if (mqtt && !mqttSetupPending && !SYSConfig.offline && (mqtt->connected() || recovery.broker.due(millis())))
+      mqtt->loop();
+#else
     mqtt->loop();
+#endif
 #ifdef AHRMA_U5_NETWORK
     U5Publish::stage = "modules";
 #endif
-    if (mqtt->connected()) { // MQTT client is still connected
+    if (mqtt && mqtt->connected()) { // MQTT client is still connected
       failure_number_ntwk = 0;
 
 #ifdef ZmqttDiscovery
@@ -2790,6 +2895,14 @@ void loop() {
 #endif
     }
   } else if (!SYSConfig.offline && !SYSConfig.serial) { // disconnected from network
+#ifdef AHRMA_RECOVERY
+    gatewayState = GatewayState::NTWK_DISCONNECTED;
+    if (recovery.wifi.due(now)) {
+      WiFi.begin();
+      ++recovery.wifiAttempts;
+      recovery.wifi.defer(now, 5000);
+    }
+#else
     THEENGS_LOG_WARNING(F("Network disconnected" CR));
     gatewayState = GatewayState::NTWK_DISCONNECTED;
     if (!wifi_reconnect_bypass()) {
@@ -2804,6 +2917,7 @@ void loop() {
     } else {
       gatewayState = GatewayState::NTWK_CONNECTED;
     }
+#endif
   }
 
 #if defined(ESP32) && defined(USE_BLUFI)
@@ -2817,7 +2931,7 @@ void loop() {
 #endif
 
   if (!ProcessLock) {
-    if (now > (timer_sys_measures + (TimeBetweenReadingSYS * 1000)) || !timer_sys_measures) {
+    if (uint32_t(now - timer_sys_measures) >= TimeBetweenReadingSYS * 1000UL || !timer_sys_measures) {
       timer_sys_measures = millis();
       stateMeasures();
 #ifdef ZgatewayBT
@@ -2972,6 +3086,25 @@ void loop() {
 #endif
   // Empty the queue
   emptyQueue();
+#ifdef AHRMA_RECOVERY
+  // Separate report so SYS and the initial discovery burst keep their budgets.
+  if (recovery.report && !SYSConfig.offline && SYSConfig.mqtt && mqtt && mqtt->connected() &&
+      uint32_t(millis() - recovery.connectedAt) >= 5000 && U5Publish::depth.load() < 4) {
+    StaticJsonDocument<JSON_MSG_BUFFER> report;
+    report["origin"] = "/U5toMQTT/recovery";
+    report["boot_id"] = recovery.boot;
+    report["reset_reason"] = int(esp_reset_reason());
+    report["path"] = ethConnected ? "ethernet" : "wifi";
+    report["first_mqtt_ms"] = recovery.firstConnect;
+    report["connected_ms"] = recovery.connectedAt;
+    report["wifi_attempts"] = recovery.wifiAttempts;
+    report["mqtt_failures"] = recovery.brokerFailures;
+    report["mqtt_connects"] = U5Publish::connects.load();
+    report["path_changes"] = recovery.changes;
+    report["publish_failures"] = U5Publish::failed.load();
+    if (enqueueJsonObject(report, 0)) recovery.report = false;
+  }
+#endif
   // Sleep if ready
   if (ready_to_sleep) {
     sleep();
@@ -3943,7 +4076,7 @@ void XtoSYS(const char* topicOri, JsonObject& SYSdata) { // json object decoding
         gatewayState = GatewayState::OFFLINE;
 // Disconnect MQTT
 #if !MQTT_BROKER_MODE
-        mqtt->disconnect();
+        if (mqtt) mqtt->disconnect();
 #else
         mqtt->stop();
 #endif
