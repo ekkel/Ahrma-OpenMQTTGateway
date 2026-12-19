@@ -50,7 +50,7 @@ inline void appendMeasurements(JsonObject out, const uint8_t* b, bool hasTempera
   }
 }
 
-// The caller filters the address prefix and preserves the original message.
+// The caller preserves the original message and both raw manufacturer fields.
 // Do not merge unrelated fields or two captures with different measurements.
 template <class Advertisement>
 inline void append(JsonObject root, const Advertisement& device) {
@@ -66,7 +66,11 @@ inline void append(JsonObject root, const Advertisement& device) {
     if (field.size() > other.size())
       field.swap(other);
     if (field.size() == 6 && other.size() == 12) {
-      if (field[2] != 0 || other.compare(0, 6, field) != 0 ||
+      // Only variant 00 permits an adjacent byte 3, from short to long.
+      // Keep the advertised byte in JSON, including across FF -> 00.
+      const uint8_t step = static_cast<uint8_t>(uint8_t(other[3]) - uint8_t(field[3]));
+      if (field[2] != 0 || other.compare(0, 3, field, 0, 3) != 0 || step > 1 ||
+          other.compare(4, 2, field, 4, 2) != 0 ||
           !matchesAddress(other, device.getAddress().toString()))
         return;
       // Decode the short value once, exactly as for a standalone advertisement.

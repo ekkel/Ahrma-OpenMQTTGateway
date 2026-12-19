@@ -2,6 +2,7 @@
 #include "../main/AhrmaObservation.h"
 #include "../shared/ahrma/U5Link.h"
 #include <cassert>
+#include "../main/AhrmaQueuePolicy.h"
 #include "../main/AhrmaU5Metrics.h"
 
 static void testU5Metrics() {
@@ -22,7 +23,27 @@ static void testU5Metrics() {
   assert(!cache.tracker(-1, lookup));
 }
 
+static void testPublishPolicy() {
+  using namespace AhrmaQueue;
+  assert(classify("/BTtoMQTT/112233445566", false) == Kind::Ble);
+  assert(classify("", true) == Kind::Discovery);
+  assert(classify("/U5toMQTT/performance", false) == Kind::Status);
+  assert(classify("/U6toMQTT/status", false) == Kind::Status);
+  assert(classify("/U6toMQTT/availability", false) == Kind::Status);
+  for (unsigned used = 0; used < 29; ++used)
+    assert(allows(Kind::Discovery, used, 0, 18, 32));
+  assert(!allows(Kind::Discovery, 29, 0, 18, 32));
+  assert(!allows(Kind::Ble, 16, 16, 18, 32));
+  assert(allows(Kind::Ble, 28, 15, 18, 32));
+  for (unsigned used = 29; used < 32; ++used)
+    assert(allows(Kind::Status, used, 0, 18, 32));
+  assert(!allows(Kind::Status, 32, 0, 18, 32));
+  assert(!allows(Kind::Ble, 16, 0, 18, 18));
+  assert(allows(Kind::Other, 17, 0, 18, 18));
+}
+
 int main() {
+  testPublishPolicy();
   testU5Metrics();
   using namespace ahrma::v1;
   U5Link link;

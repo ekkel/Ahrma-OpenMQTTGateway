@@ -1,7 +1,7 @@
 #pragma once
 #include "../shared/ahrma/U5Link.h"
 #include <driver/uart.h>
-#include <esp_mac.h>
+#include "AhrmaU5Profile.h"
 #include <esp_random.h>
 #include "AhrmaU5Metrics.h"
 
@@ -42,10 +42,7 @@ static uint32_t malformed, stale, jsonErrors, skipped, publishErrors; // Decoder
 
 static Window metrics;
 static bool openLink() {
-  const uint8_t expected[] = {0x34, 0x86, 0x5d, 0x22, 0x08, 0x48};
-  uint8_t mac[6];
-  if (esp_efuse_mac_get_default(mac) != ESP_OK || memcmp(mac, expected, sizeof(mac)) ||
-      uart_is_driver_installed(port))
+  if (!AhrmaU5Profile::allowed() || uart_is_driver_installed(port))
     return false;
   esp_fill_random(&bootId, sizeof(bootId));
   if (!bootId)

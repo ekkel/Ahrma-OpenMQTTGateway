@@ -33,7 +33,7 @@
 
 #include "LEDManager.h"
 #ifdef AHRMA_U5_NETWORK
-#  include <esp_mac.h>
+#  include "AhrmaU5Profile.h"
 #endif
 #include "TheengsCommon.h"
 #include "TheengsUtils.h"
@@ -1089,6 +1089,9 @@ void setupMQTT() {
 #  endif
 
   mqtt->connected_callback = [] {
+#  ifdef AHRMA_U5_NETWORK
+    ++U5Publish::connects;
+#  endif
 #  ifdef AHRMA_U6_ACK_TRIAL
     AhrmaU6::resetSession();
 #  endif
@@ -2689,11 +2692,7 @@ void reportU5Queue() {
 // the generic GPIO2 LED and Ethernet. Only Gateway 1 may drive this pin.
 static void updateAhrmaWifiLed() {
   constexpr uint8_t pin = 13;
-  static const bool allowed = []() {
-    const uint8_t expected[] = {0x34, 0x86, 0x5d, 0x22, 0x08, 0x48};
-    uint8_t mac[6];
-    return esp_efuse_mac_get_default(mac) == ESP_OK && !memcmp(mac, expected, sizeof(mac));
-  }();
+  static const bool allowed = AhrmaU5Profile::allowed();
   if (!allowed) return;
   static int previous = -1;
   static uint32_t last;
@@ -3086,6 +3085,13 @@ String stateMeasures() {
   SYSdata["qdepth"] = U5Publish::depth.load();
   SYSdata["qoversize"] = U5Publish::oversized.load();
   SYSdata["qfailed"] = U5Publish::failed.load();
+  SYSdata["qcap"] = U5Publish::capacity;
+  SYSdata["qble"] = U5Publish::fullBle.load();
+  SYSdata["qretain"] = U5Publish::fullDiscovery.load();
+  SYSdata["qother"] = U5Publish::fullOther.load();
+  SYSdata["qinvalid"] = U5Publish::invalid.load();
+  SYSdata["qlock"] = U5Publish::lockTimeout.load();
+  SYSdata["mqttconnects"] = U5Publish::connects.load();
 #else
   SYSdata["msgblck"] = blockedMessages;
   SYSdata["msgrcv"] = receivedMessages;

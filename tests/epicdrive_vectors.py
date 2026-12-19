@@ -12,7 +12,10 @@ def reference(values, mac="a0e6f8010203", name="AH"):
     fields = sorted(map(bytes.fromhex, values), key=len)
     data = fields[-1]
     if len(fields) == 2:
-        if len(fields[0]) == 6 and data == fields[0] + addr:
+        short = fields[0]
+        if (len(short) == 6 and len(data) == 12 and short[:3] == data[:3] == b"\x2d\x03\x00"
+                and data[3] in (short[3], (short[3] + 1) % 256)
+                and data[4:6] == short[4:] and data[6:] == addr):
             data = fields[0]
         elif len(data) != 15 or fields[0] != data[:6] + data[12:]:
             return None
@@ -101,12 +104,27 @@ class Vectors(unittest.TestCase):
             for pair in ([short, long], [long, short]):
                 self.assertEqual(reference(pair, mac="A0E6F8010203"), expected)
 
+    def test_00_adjacent_only(self):
+        for a in range(256):
+            short = f"2d0300{a:02x}f307"
+            for step in (0, 1, 2, -1):
+                long = f"2d0300{(a + step) % 256:02x}f307a0e6f8010203"
+                expected = reference([short]) if step in (0, 1) else None
+                for fields in ([short, long], [long, short]):
+                    self.assertEqual(reference(fields), expected)
+        for i in range(12):
+            if i == 3:
+                continue
+            bad = bytearray.fromhex("2d030000f307a0e6f8010203")
+            bad[i] ^= 1
+            self.assertIsNone(reference(["2d0300fff307", bad.hex()]))
+
     def test_variant_00_reject_bad_pairs(self):
         short = "2d030000fe01"
         long = short + "a0e6f8010203"
         for i in range(12):
             changed = bytearray.fromhex(long)
-            changed[i] ^= 1
+            changed[i] ^= 2 if i == 3 else 1
             for pair in ([short, changed.hex()], [changed.hex(), short]):
                 self.assertIsNone(reference(pair))
         for bad in (short, long[:-2], long + "00", short + "030201f8e6a0"):
