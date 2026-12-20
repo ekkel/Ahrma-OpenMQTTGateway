@@ -443,13 +443,25 @@ bool jsonDispatch(JsonObject& data) {
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "web-publish";
 #endif
+#ifdef AHRMA_QUEUE_TIMING
+      const uint32_t webPubStart = millis();
+#endif
       pubWebUI((char*)data["origin"].as<const char*>(), data);
+#ifdef AHRMA_QUEUE_TIMING
+      U5Publish::timing.observe(U5Publish::timing.webPub, webPubStart, millis());
+#endif
     }
     if (SYSConfig.mqtt && !SYSConfig.offline) {
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "mqtt-publish";
 #endif
+#ifdef AHRMA_QUEUE_TIMING
+      const uint32_t mqttPubStart = millis();
+#endif
       res = pub(data);
+#ifdef AHRMA_QUEUE_TIMING
+      U5Publish::timing.observe(U5Publish::timing.mqttPub, mqttPubStart, millis());
+#endif
     }
 #ifdef ZgatewaySERIAL
     if (SYSConfig.serial) {
@@ -2783,7 +2795,45 @@ static void updateAhrmaWifiLed() {
 }
 #endif
 
+#ifdef AHRMA_QUEUE_TIMING
+static void reportQueueTiming() {
+  using namespace U5Publish;
+  static uint32_t previous;
+  const uint32_t now = millis();
+  if (now - previous < 30000 || depth.load() >= 4 || SYSConfig.offline ||
+      !SYSConfig.mqtt || !mqtt || !mqtt->connected()) return;
+  static uint32_t attempt;
+  if (now - attempt < 1000) return;
+  attempt = now;
+  static StaticJsonDocument<JSON_MSG_BUFFER> doc;
+  doc.clear();
+  doc["origin"] = "/U5toMQTT/timing";
+  doc["uptime_ms"] = now;
+  doc["interval_ms"] = now - previous;
+  doc["ble_limit"] = AhrmaQueue::bleLimit(QueueSize, capacity, expanded);
+  doc["qble"] = fullBle.load();
+  doc["last_reject_ms"] = lastBleReject.load();
+  doc["wait_max_ms"] = timing.wait;
+  doc["loop_max_ms"] = timing.loopGap;
+  doc["mqtt_loop_max_ms"] = timing.mqttLoop;
+  doc["mqtt_pub_max_ms"] = timing.mqttPub;
+  doc["web_loop_max_ms"] = timing.webLoop;
+  doc["web_pub_max_ms"] = timing.webPub;
+  doc["ota_max_ms"] = timing.ota;
+  if (!doc.overflowed() && enqueueJsonObject(doc, 0)) {
+    previous = now;
+    timing = Timing{};
+  }
+}
+#endif
+
 void loop() {
+#ifdef AHRMA_QUEUE_TIMING
+  static uint32_t lastLoop = millis();
+  const uint32_t loopStart = millis();
+  U5Publish::timing.observe(U5Publish::timing.loopGap, lastLoop, loopStart);
+  lastLoop = loopStart;
+#endif
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "loop";
   updateAhrmaWifiLed();
@@ -2853,7 +2903,13 @@ void loop() {
       otaStarted = true;
     }
 #endif
+#ifdef AHRMA_QUEUE_TIMING
+    const uint32_t otaStart = millis();
+#endif
     ArduinoOTA.handle();
+#ifdef AHRMA_QUEUE_TIMING
+    U5Publish::timing.observe(U5Publish::timing.ota, otaStart, millis());
+#endif
     failure_number_ntwk = 0;
     if (uint32_t(now - timer_sys_checks) >= TimeBetweenCheckingSYS * 1000UL || !timer_sys_checks) {
 #if message_UTCtimestamp || message_unixtimestamp
@@ -2870,10 +2926,19 @@ void loop() {
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "web-loop";
 #endif
+#ifdef AHRMA_QUEUE_TIMING
+    const uint32_t webLoopStart = millis();
+#endif
     WebUILoop();
+#ifdef AHRMA_QUEUE_TIMING
+    U5Publish::timing.observe(U5Publish::timing.webLoop, webLoopStart, millis());
+#endif
 #endif
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "mqtt-loop";
+#ifdef AHRMA_QUEUE_TIMING
+    const uint32_t mqttLoopStart = millis();
+#endif
 #endif
 #ifdef AHRMA_RECOVERY
     if (mqtt && !mqttSetupPending && !SYSConfig.offline && (mqtt->connected() || recovery.broker.due(millis())))
@@ -2882,6 +2947,9 @@ void loop() {
     mqtt->loop();
 #endif
 #ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_QUEUE_TIMING
+    U5Publish::timing.observe(U5Publish::timing.mqttLoop, mqttLoopStart, millis());
+#endif
     U5Publish::stage = "modules";
 #endif
     if (mqtt && mqtt->connected()) { // MQTT client is still connected
@@ -3104,6 +3172,9 @@ void loop() {
     report["publish_failures"] = U5Publish::failed.load();
     if (enqueueJsonObject(report, 0)) recovery.report = false;
   }
+#endif
+#ifdef AHRMA_QUEUE_TIMING
+  reportQueueTiming();
 #endif
   // Sleep if ready
   if (ready_to_sleep) {

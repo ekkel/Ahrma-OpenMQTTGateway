@@ -4,9 +4,22 @@
 // after BT memory reclamation. No per-message string or queue-node allocation.
 #include <atomic>
 #include "AhrmaQueuePolicy.h"
+#ifdef AHRMA_QUEUE_TIMING
+#include "AhrmaTiming.h"
+#endif
 namespace U5Publish {
 static_assert(QueueSize > 2, "Reserve space for gateway status");
+#ifdef AHRMA_QUEUE_TIMING
+static constexpr bool expanded = true;
+static std::atomic<uint32_t> lastBleReject{0};
+static Timing timing; // Only the loop task updates or reads interval maxima.
+#else
+static constexpr bool expanded = false;
+#endif
 struct Slot {
+#ifdef AHRMA_QUEUE_TIMING
+  uint32_t queuedAt;
+#endif
   bool ble;
   char bytes[JSON_MSG_BUFFER_MAX + 1];
 };
@@ -45,11 +58,14 @@ static bool push(const StaticJsonDocument<JSON_MSG_BUFFER>& doc, int timeout) {
   const char* origin = doc["origin"] | "";
   const auto kind = AhrmaQueue::classify(origin, doc.containsKey("topic") && (doc["retain"] | false));
   bool accepted = false;
-  if (AhrmaQueue::allows(kind, used, blePending, QueueSize, capacity)) {
+  if (AhrmaQueue::allows(kind, used, blePending, QueueSize, capacity, expanded)) {
     Slot& slot = slots[(head + used) % capacity];
     const size_t n = measureJson(doc);
     if (n < sizeof(slot.bytes) && serializeJson(doc, slot.bytes, sizeof(slot.bytes)) == n) {
       slot.bytes[n] = 0;
+#ifdef AHRMA_QUEUE_TIMING
+      slot.queuedAt = millis();
+#endif
       slot.ble = kind == AhrmaQueue::Kind::Ble;
       if (slot.ble) ++blePending;
       depth = used + 1;
@@ -60,6 +76,9 @@ static bool push(const StaticJsonDocument<JSON_MSG_BUFFER>& doc, int timeout) {
       ++oversized;
     }
   } else if (kind == AhrmaQueue::Kind::Ble) {
+#ifdef AHRMA_QUEUE_TIMING
+    lastBleReject = millis();
+#endif
     ++fullBle;
   } else if (kind == AhrmaQueue::Kind::Discovery) {
     ++fullDiscovery;
@@ -83,6 +102,9 @@ static bool pop(Slot& out) {
   --depth;
   xSemaphoreGive(xQueueMutex);
   lastDrain = millis();
+#ifdef AHRMA_QUEUE_TIMING
+  timing.observe(timing.wait, out.queuedAt, lastDrain.load());
+#endif
   return true;
 }
 } // namespace U5Publish
