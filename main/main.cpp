@@ -3152,6 +3152,10 @@ void loop() {
 #ifdef AHRMA_U5_NETWORK
   U5Publish::stage = "queue";
 #endif
+#ifdef AHRMA_DISCOVERY_U5
+  extern void pollHardware009(bool);
+  pollHardware009(!ProcessLock && SYSConfig.mqtt && !SYSConfig.offline && mqtt && mqtt->connected());
+#endif
   // Empty the queue
   emptyQueue();
 #ifdef AHRMA_RECOVERY

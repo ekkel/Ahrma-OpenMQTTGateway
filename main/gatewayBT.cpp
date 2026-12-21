@@ -48,6 +48,9 @@ unsigned long scanCount = 0;
 #      include <time.h>
 #    endif
 #    include "AhrmaU5.h"
+#    ifdef AHRMA_DISCOVERY_U5
+#      include "AhrmaDiscovery009.h"
+#    endif
 #    include <vector>
 #  endif
 #  if defined(AHRMA_JUMBO_DIAGNOSTICS) && defined(AHRMA_EPICDRIVE_DECODER)
@@ -164,6 +167,10 @@ String stateBTMeasures(bool start) {
   jo["pubuuid4topic"] = BTConfig.pubBeaconUuidForTopic;
   jo["ignoreWBlist"] = BTConfig.ignoreWBlist;
   jo["forcepscn"] = BTConfig.forcePassiveScan;
+#  ifdef AHRMA_DISCOVERY_U5
+  jo["enabled"] = false;
+  jo["source"] = "hardware_discovery";
+#  else
   jo["tskstck"] = uxTaskGetStackHighWaterMark(xProcBLETaskHandle);
   jo["crstck"] = uxTaskGetStackHighWaterMark(xCoreTaskHandle);
   jo["enabled"] = BTConfig.enabled;
@@ -173,6 +180,7 @@ String stateBTMeasures(bool start) {
   jo["scan_configurable"] = false;
 #  else
   jo["scnct"] = scanCount;
+#  endif
 #  endif
 #  if BLEDecoder
   jo["onlysensors"] = BTConfig.pubOnlySensors;
@@ -1198,6 +1206,9 @@ void stopProcessing(bool) {
 }
 
 void setupBTTasksAndBLE() {
+#    ifdef AHRMA_DISCOVERY_U5
+  return; // pollHardware009 owns the link exclusively.
+#    endif
   // Keep the receiver draining while processing is disabled or MQTT reconnects.
   if (xCoreTaskHandle || xProcBLETaskHandle)
     return;
