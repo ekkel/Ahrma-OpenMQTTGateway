@@ -82,7 +82,35 @@ int main() {
   assert(ad.getPayload().size() == sizeof(bytes));
   in.advLen = 14; // A malformed AD must not borrow a byte from the response.
   in.rspLen = 15;
-  assert(!ahrma::Advertisement(in).valid());
+  assert(ad.errorReason() == nullptr);
+  ahrma::Advertisement invalid(in);
+  assert(!invalid.valid() && !strcmp(invalid.errorReason(), "field_overrun"));
+  assert(invalid.errorOffset() == 7 && invalid.getRSSI() == -61);
+  assert(invalid.getAddress().toString() == ad.getAddress().toString());
+  assert(invalid.getPayload().size() == sizeof(bytes));
+  assert(!memcmp(invalid.getPayload().data(), bytes, sizeof(bytes)));
+
+  auto checkError = [](const Observation& sample, const char* reason, unsigned offset) {
+    ahrma::Advertisement bad(sample);
+    assert(!bad.valid() && bad.errorReason() && !strcmp(bad.errorReason(), reason));
+    assert(bad.errorOffset() == offset);
+  };
+  Observation broken{0,{},0,0,-70,true,3,3,{2,1,6,2,255,1}};
+  checkError(broken, "manufacturer_too_short", 3);
+  broken.data[4] = 0x16;
+  checkError(broken, "service_uuid_too_short", 3);
+  broken.data[3] = 1;
+  broken.data[4] = 0x0a;
+  checkError(broken, "tx_power_length", 3);
+  broken.data[3] = 0;
+  checkError(broken, "nonzero_after_padding", 4);
+  broken.advLen = 32;
+  checkError(broken, "block_length", 0);
+  Observation full{};
+  full.advLen = full.rspLen = 31;
+  full.data[61] = 1;
+  checkError(full, "nonzero_after_padding", 61);
+  assert(ahrma::hexBytes(full.data, sizeof(full.data)).size() == 124);
   Observation beacon{1,{},1,0,-59,true,9,7,{2,10,252,5,22,171,254,96,0,6,32,4,3,2,1,255}};
   ahrma::Advertisement moko(beacon);
   assert(moko.valid() && moko.getServiceDataCount() == 2 && moko.getTXPower() == -4);

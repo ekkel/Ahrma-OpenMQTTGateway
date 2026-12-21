@@ -44,6 +44,9 @@ unsigned long scanCount = 0;
 #  include <NimBLEUtils.h>
 #  else
 #    include "AhrmaObservation.h"
+#    ifdef AHRMA_INVALID_AD_DIAGNOSTICS
+#      include <time.h>
+#    endif
 #    include "AhrmaU5.h"
 #    include <vector>
 #  endif
@@ -1103,6 +1106,49 @@ void setupBTTasksAndBLE() {
 
 #  else
 extern void reportU5Queue();
+#    ifdef AHRMA_INVALID_AD_DIAGNOSTICS
+// Only UART-validated observations arrive here. Never decode partial AD fields.
+static void reportInvalidAd(const AhrmaU5::Sample& sample, const ahrma::Advertisement& ad) {
+  const auto& obs = sample.record;
+  if (!BTConfig.pubAdvData || BTConfig.pubOnlySensors ||
+      abs(int(obs.rssi)) >= abs(BTConfig.minRssi))
+    return;
+  const auto mac = ad.getAddress().toString();
+  BLEdevice* device = getDeviceByMac(mac.c_str());
+  if ((BTConfig.filterConnectable && device->connect) ||
+      (!BTConfig.ignoreWBlist && ((oneWhite && !isWhite(device)) || isBlack(device))))
+    return;
+
+  const auto raw = ad.getPayload();
+  if (raw.size() > sizeof(obs.data)) {
+    ++AhrmaU5::jsonErrors;
+    return;
+  }
+  StaticJsonDocument<JSON_MSG_BUFFER> doc;
+  doc["origin"] = "/U5toMQTT/invalid_ad";
+  doc["id"] = mac;
+  doc["mac_type"] = obs.addressType;
+  doc["adv_type"] = obs.eventType;
+  doc["rssi"] = int(obs.rssi);
+  doc["rawpayload"] = btHex(raw.data(), raw.size());
+  doc["rawpayload_length"] = raw.size();
+  doc["adv_length"] = obs.advLen;
+  doc["rsp_length"] = obs.rspLen;
+  doc["reason"] = ad.errorReason();
+  doc["offset"] = ad.errorOffset();
+  doc["block"] = ad.errorOffset() < obs.advLen ? "adv" : "scan_response";
+  doc["bad_ad"] = AhrmaU5::malformed;
+  doc["u6_capture_ms"] = obs.capturedMs;
+  doc["u5_arrival_ms"] = sample.arrival;
+  const time_t utc = time(nullptr);
+  if (utc >= 1704067200) doc["reported_unix_s"] = static_cast<uint32_t>(utc);
+  if (doc.overflowed() || measureJson(doc) >= JSON_MSG_BUFFER_MAX)
+    ++AhrmaU5::jsonErrors;
+  else if (!enqueueJsonObject(doc, 0))
+    ++AhrmaU5::publishErrors;
+}
+#    endif
+
 static void decodeTask(void*) {
   AhrmaU5::Maintenance maintenance;
   auto& stats = AhrmaU5::metrics;
@@ -1138,8 +1184,12 @@ static void decodeTask(void*) {
         updateDevicesStatus();
         stats.maintenanceUs.add(micros() - check);
       }
-    } else
+    } else {
       ++AhrmaU5::malformed;
+#    ifdef AHRMA_INVALID_AD_DIAGNOSTICS
+      reportInvalidAd(sample, ad);
+#    endif
+    }
   }
 }
 

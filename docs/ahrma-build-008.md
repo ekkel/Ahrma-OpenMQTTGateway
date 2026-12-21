@@ -34,3 +34,27 @@ vrije heap, wachttijd, UART, herstarts en JUMBO- en MOKO-ontvangst.
 Controleer of drie statusberichten bij 29 gewone berichten passen.
 Onderzoek nieuwe uitval of extra vertraging voor vrijgave.
 Terugval na toestemming via app-only OTA naar U5 14f570c.
+
+## Ongeldige BLE-advertisements
+
+Alleen U5-profiel 008 publiceert op U5toMQTT/invalid_ad bij een fout in de
+AD-structuur van een door UART geaccepteerd bericht. De normale decoders
+ontvangen dit bericht niet. De teller bad_ad blijft ook bij filtering oplopen.
+Publicatie vereist pubAdvData, pubOnlySensors uit en toelating door de
+bestaande MAC-, RSSI- en verbindingsfilters. Geen herhaling bij een volle
+wachtrij. De diagnose gebruikt een gewone plaats zonder op de mutex te wachten.
+
+- id, mac_type, adv_type en rssi identificeren de waarneming.
+- rawpayload bevat de volledige ontvangen bytes in hex, eerst ADV en dan
+  scanrespons. rawpayload_length, adv_length en rsp_length zijn byteaantallen.
+- reason geeft de eerste fout. block is adv of scan_response. offset telt
+  vanaf nul in de gecombineerde bytes en wijst naar de lengtebyte van het
+  foutieve veld of de eerste niet-nulbyte na een nulmarkering.
+- bad_ad is de cumulatieve U5-teller. u6_capture_ms en u5_arrival_ms zijn
+  lokale uptimes van verschillende chips. reported_unix_s is de tijd van
+  rapportage volgens U5 als de klok minimaal 2024 aangeeft. Bewaar ook het
+  ontvangsttijdstip op de broker. Een geldige klok is niet gegarandeerd.
+
+De nieuwe meting moet dit topic expliciet opnemen. Controleer foutreden,
+offset en exacte hexbytes bij een fout in de scanrespons, de bovengrens
+van 62 bytes en het ontbreken van diagnostiek voor geldige pakketten.

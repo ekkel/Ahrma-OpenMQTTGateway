@@ -26,34 +26,46 @@ class Advertisement {
   uint8_t manufacturers = 0, services = 0;
   bool completeName = false, good = false;
 
+  const char* reason = nullptr;
+  uint8_t errorAt = 0;
+
+  bool reject(const char* why, size_t offset) {
+    reason = why;
+    errorAt = static_cast<uint8_t>(offset);
+    return false;
+  }
+
   bool block(size_t pos, size_t end) {
     while (pos < end) {
+      const size_t start = pos;
       const uint8_t size = obs.data[pos++];
       if (!size) {
         while (pos < end)
           if (obs.data[pos++] != 0)
-            return false;
+            return reject("nonzero_after_padding", pos - 1);
         break;
       }
       if (size > end - pos)
-        return false;
+        return reject("field_overrun", start);
       const uint8_t type = obs.data[pos++];
       Field f{static_cast<uint8_t>(pos), static_cast<uint8_t>(size - 1), 0};
       if (type == 0xff) {
-        if (manufacturers >= 31 || f.size < 2)
-          return false;
+        if (manufacturers >= 31) return reject("manufacturer_limit", start);
+        if (f.size < 2)
+          return reject("manufacturer_too_short", start);
         manufacturer[manufacturers++] = f;
       } else if (type == 0x16 || type == 0x20 || type == 0x21) {
         f.uuidBytes = type == 0x16 ? 2 : (type == 0x20 ? 4 : 16);
-        if (f.size < f.uuidBytes || services >= 16)
-          return false;
+        if (services >= 16) return reject("service_limit", start);
+        if (f.size < f.uuidBytes)
+          return reject("service_uuid_too_short", start);
         service[services++] = f;
       } else if ((type == 8 || type == 9) && !completeName) {
         name = f;
         completeName = type == 9;
       } else if (type == 0x0a) {
         if (f.size != 1)
-          return false;
+          return reject("tx_power_length", start);
         power = f;
       }
       pos += f.size;
@@ -68,9 +80,14 @@ class Advertisement {
 
 public:
   explicit Advertisement(const v1::Observation& source) : obs(source) {
-    good = obs.advLen <= 31 && obs.rspLen <= 31 &&
-           block(0, obs.advLen) && block(obs.advLen, obs.advLen + obs.rspLen);
+    if (obs.advLen > 31 || obs.rspLen > 31) {
+      reject("block_length", obs.advLen > 31 ? 0 : obs.advLen);
+      return;
+    }
+    good = block(0, obs.advLen) && block(obs.advLen, obs.advLen + obs.rspLen);
   }
+  const char* errorReason() const { return reason; }
+  uint8_t errorOffset() const { return errorAt; }
   bool valid() const { return good; }
   struct Bytes {
     const uint8_t* ptr;
