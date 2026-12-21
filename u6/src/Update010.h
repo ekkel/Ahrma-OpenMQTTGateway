@@ -12,7 +12,7 @@ namespace u6ota {
 using namespace update010;
 #ifdef AHRMA_U6_ROLLBACK_TEST_011
 // CI verifies this marker in the final app. No runtime switch or command.
-__attribute__((used, retain)) static const char testMarker[] = "AHRMA-G1-ROLLBACK-TEST-011";
+extern "C" const char ahrmaRollbackMarker011[] = "AHRMA-G1-ROLLBACK-TEST-011";
 #endif
 static Transfer transfer;
 static Code reason = Ok;
