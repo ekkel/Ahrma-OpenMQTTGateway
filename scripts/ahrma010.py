@@ -107,12 +107,47 @@ def show(s):
           "last", s["last"], "ELF", s["elf"].hex(), "transfer", s["digest"].hex())
 
 
+TEST011 = b"AHRMA-G1-ROLLBACK-TEST-011\0"
+BASE011 = bytes.fromhex("880ab695eb48c24a967a6ede384539e84d58bdfc6a5ffe3310f17e5a4c9b5402")
+
+
+def guard011(action, state, target):
+    if (action not in ("stage", "activate") or state["slot"] != 1
+            or state["elf"] != BASE011 or target == BASE011
+            or state["phase"] not in ("idle", "writing", "verified")):
+        raise ValueError("011 requires Gateway 1 U6 010.1 running in app1")
+
+
+class Recovery011:
+    def __init__(self, target):
+        self.target = target
+        self.first = self.latest = None
+
+    def observe(self, state, now):
+        if state["phase"] == "restarting" and self.first is None:
+            return False
+        if (state["slot"] == 0 and state["phase"] == "trial"
+                and state["elf"] == self.target and state["last"] == "health"):
+            if self.first is None:
+                self.first = now
+            self.latest = now
+            return False
+        if (state["phase"] == "idle" and state["slot"] == 1
+                and state["elf"] == BASE011 and state["last"] == "reverted"):
+            if self.first is None or self.latest - self.first < 75:
+                raise RuntimeError("Fallback seen, insufficient evidence of the 90 s timeout")
+            return True
+        raise RuntimeError("Unexpected trial state. Stop and inspect both slots.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices="inspect status stage activate restore cancel".split())
     parser.add_argument("image", nargs="?", type=Path)
     parser.add_argument("--role", choices=["u5", "u6"], default="u6")
     parser.add_argument("--sha256")
+    parser.add_argument("--rollback-test-011", action="store_true",
+                        help="Explicitly allow the negative trial in app0 only")
     args = parser.parse_args()
     action = args.action
     if action != "inspect" and args.role != "u6":
@@ -122,12 +157,17 @@ def main():
             parser.error("Missing image")
         data = args.image.read_bytes()
         digest = inspect(data, args.role)
+        negative = TEST011 in data
         if action == "inspect":
+            if negative:
+                print("WARNING: 011 negative trial, automatic fallback expected")
             print(args.role, len(data), digest.hex())
             if args.role == "u6":
                 print("U6 ELF SHA256", data[176:208].hex())
                 print("U6toMQTT/status build", data[176:196].hex())
             return
+        if negative != args.rollback_test_011 or (negative and action == "restore"):
+            parser.error("Test marker and --rollback-test-011 must match. Never restore a test image.")
         if digest.hex() != args.sha256:
             parser.error("Provide the independently verified --sha256 of the entire image")
     state = exchange()
@@ -137,6 +177,8 @@ def main():
     if action == "cancel":
         show(exchange(packet(5, state["nonce"])))
         return
+    if args.rollback_test_011:
+        guard011(action, state, data[176:208])
     if action == "stage":
         show(stage(data, digest, state))
         return
@@ -152,6 +194,7 @@ def main():
             raise RuntimeError("Activation was not confirmed")
     except TimeoutError:
         print("Activation response missing, checking boot without resending")
+    recovery = Recovery011(data[176:208]) if args.rollback_test_011 else None
     deadline = time.monotonic()+130
     while time.monotonic() < deadline:
         time.sleep(4)
@@ -160,6 +203,11 @@ def main():
         except TimeoutError:
             continue
         show(after)
+        if recovery:
+            if recovery.observe(after, time.monotonic()):
+                print("011 automatic return to 010.1 app1 observed. Verify MQTT and BLE.")
+                return
+            continue
         if after["phase"] == "idle" and after["slot"] != state["slot"] and after["elf"] == data[176:208]:
             return
         if after["phase"] == "locked" or after["last"] == "reverted":

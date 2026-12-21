@@ -10,6 +10,33 @@ import ahrma010 as client
 
 
 class Update(unittest.TestCase):
+    def test_011_slot_guard(self):
+        old = dict(slot=1, phase="idle", elf=client.BASE011)
+        target = bytes([11])*32
+        client.guard011("stage", old, target)
+        for state in (dict(old, slot=0), dict(old, elf=target), dict(old, phase="locked")):
+            with self.assertRaises(ValueError):
+                client.guard011("stage", state, target)
+        with self.assertRaises(ValueError):
+            client.guard011("restore", old, target)
+
+    def test_011_trial_evidence(self):
+        target = bytes([11])*32
+        trial = dict(slot=0, phase="trial", last="health", elf=target)
+        old = dict(slot=1, phase="idle", last="reverted", elf=client.BASE011)
+        check = client.Recovery011(target)
+        self.assertFalse(check.observe(trial, 5))
+        self.assertFalse(check.observe(trial, 85))
+        self.assertTrue(check.observe(old, 95))
+        for bad in (old, dict(trial, phase="idle"), dict(trial, elf=client.BASE011),
+                    dict(old, last="ok"), dict(old, phase="locked")):
+            with self.assertRaises(RuntimeError):
+                client.Recovery011(target).observe(bad, 2)
+        early = client.Recovery011(target)
+        early.observe(trial, 5)
+        with self.assertRaises(RuntimeError):
+            early.observe(old, 12)
+
     def test_envelope(self):
         raw = bytearray(89)
         raw[88] = 10
