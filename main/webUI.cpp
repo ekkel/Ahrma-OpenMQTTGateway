@@ -22,6 +22,13 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "User_config.h"
+#ifdef AHRMA_RC012
+#  if !(defined(AHRMA_U5_NETWORK) && defined(AHRMA_U5_INDEX) && defined(AHRMA_UPDATE_U5)) || defined(AHRMA_DISCOVERY_U5) || defined(AHRMA_DISCOVERY_U6) || defined(AHRMA_U6_ROLLBACK_TEST_011)
+#    error "Unexpected RC012 profile"
+#  endif
+extern "C" const char ahrmaCandidate012[] = "AHRMA-G1-U5-RC012";
+#endif
+
 #if defined(ZwebUI) && defined(ESP32)
 #  include <SPIFFS.h>
 #  include <WebServer.h> // Docs for this are here - https://github.com/espressif/arduino-esp32/tree/master/libraries/WebServer

@@ -10,10 +10,6 @@ extern "C" bool verifyRollbackLater() { return true; }
 
 namespace u6ota {
 using namespace update010;
-#ifdef AHRMA_U6_ROLLBACK_TEST_011
-// CI verifies this marker in the final app. No runtime switch or command.
-extern "C" const char ahrmaRollbackMarker011[] = "AHRMA-G1-ROLLBACK-TEST-011";
-#endif
 static Transfer transfer;
 static Code reason = Ok;
 static const esp_partition_t *running, *other;
@@ -97,12 +93,6 @@ static void tick(uint32_t now, bool healthy) {
   if (transfer.expired(now)) resetTransfer(Expired);
   if (transfer.phase == Restarting && now-restartAt >= 1500) esp_restart();
   if (transfer.phase != Trial) return;
-#ifdef AHRMA_U6_ROLLBACK_TEST_011
-  // Only after the normal trial journal and partition checks have succeeded.
-  // Leave the actual 90 s recovery path, BLE, UART and watchdog untouched.
-  healthy = false;
-  reason = Health;
-#endif
   if (!healthy) healthySince = 0;
   else if (!healthySince) healthySince = now;
   if (healthySince && now-healthySince >= 15000) {

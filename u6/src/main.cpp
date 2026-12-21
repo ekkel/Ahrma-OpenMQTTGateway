@@ -1,5 +1,12 @@
-// Approved V2.1 boards, U6 only. Standalone scanner, no network stack. Updates only in the dedicated 010 profile.
+// Approved V2.1 boards, U6 only. Standalone scanner, no network stack. Updates only in dedicated OTA profiles.
 #include <Arduino.h>
+#ifdef AHRMA_RC012
+#  if !(defined(AHRMA_UPDATE_U6) && defined(AHRMA_U6_BOOT_0101)) || defined(AHRMA_DISCOVERY_U5) || defined(AHRMA_DISCOVERY_U6) || defined(AHRMA_U6_ROLLBACK_TEST_011)
+#    error "Unexpected RC012 profile"
+#  endif
+extern "C" const char ahrmaCandidate012[] = "AHRMA-G1-U6-RC012";
+#endif
+
 #include <NimBLEDevice.h>
 #include <driver/uart.h>
 #include <esp_mac.h>
