@@ -13,6 +13,9 @@
 #include "ScannerActivity.h"
 #ifdef AHRMA_UPDATE_U6
 #include "Update010.h"
+#ifdef AHRMA_U6_BOOT_0101
+#include "BootSignal0101.h"
+#endif
 #endif
 
 #if !defined(AHRMA_U6_SCANNER) || !defined(CONFIG_IDF_TARGET_ESP32)
@@ -382,7 +385,13 @@ void loop() {
     transmit(now);
   }
   if (ledReady) {
-    const bool on = activity.lit(now, enabled && health.mode == 1, peer != 0);
+    bool on = activity.lit(now, enabled && health.mode == 1, peer != 0);
+#ifdef AHRMA_U6_BOOT_0101
+    static ahrma::u6::BootSignal0101 signal;
+    const bool ready = enabled && peer && health.mode == 1 &&
+                       u6ota::transfer.phase == update010::Idle && u6ota::reason == update010::Ok;
+    on = signal.lit(now, ready, on);
+#endif
     if (on != ledOn) {
       digitalWrite(ledPin, on == ledActiveHigh ? HIGH : LOW);
       ledOn = on;

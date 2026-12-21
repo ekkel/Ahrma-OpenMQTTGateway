@@ -124,6 +124,9 @@ def main():
         digest = inspect(data, args.role)
         if action == "inspect":
             print(args.role, len(data), digest.hex())
+            if args.role == "u6":
+                print("U6 ELF SHA256", data[176:208].hex())
+                print("U6toMQTT/status build", data[176:196].hex())
             return
         if digest.hex() != args.sha256:
             parser.error("Provide the independently verified --sha256 of the entire image")

@@ -114,3 +114,26 @@ Zie [Espressif OTA](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32/ap
 4. Afzonderlijke activatie, proefstart, app-wissel, uitval U5 tijdens proef
    en ondertekend herstel oefenen met seriële reddingsmogelijkheid.
    Tot die praktijktests is dit geen gevalideerde productie-update.
+
+## 010.1 — herkenbare U6-proef voor Gateway 1
+
+De handmatige workflow op ahrma-build-010 kiest voor U6 het profiel
+ahrma-v21-u6-scan-010-1. Het bestaande 010-profiel blijft beschikbaar.
+U5 blijft op 57d1a33. De enige nieuwe U6-functie is een eenmalig signaal
+op de bestaande blauwe BLE-led. Bij actieve scanner, UART-peer, idle en
+foutcode nul volgt 200 ms donker en driemaal 200 ms aan en 200 ms uit.
+Bij de eerste draadloze start volgt dit na acceptatie van de proefstart.
+Bij verlies van de voorwaarden krijgt de gewone indicatie direct voorrang.
+Het signaal herhaalt niet na een herverbinding. Geen blokkerende wachttijd.
+
+Na aparte toestemming voor CI de volledige app-hash en ELF-hash bewaren.
+Het offline inspect-commando toont tevens de verwachte build-waarde voor
+EpicDrive/AHRMA_08048/U6toMQTT/status. Controleer vóór overdracht de actieve
+010 op app0 en het herstelbestand. Alleen na afzonderlijke installatieopdracht
+stage en activate uitvoeren met het gecontroleerde U6-bestand.
+Bij verified moet app0 nog actief zijn. Na activatie verwacht je een nieuwe
+U6-sessie, slot 1, online, de nieuwe build-waarde, de volledige ELF-hash via
+status, idle zonder fout en opnieuw BLE-berichten. Controleer dat U5 niet
+herstart. De led alleen is geen bewijs van een geslaagde update.
+Bij afwijkingen eerst de status en het actieve slot vaststellen.
+Behoud app0 voor eventueel ondertekend herstel zoals hierboven beschreven.

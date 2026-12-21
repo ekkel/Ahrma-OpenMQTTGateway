@@ -1,9 +1,25 @@
 #include <initializer_list>
 #include "../shared/ahrma/Update010.h"
 #include <cassert>
+#include "../u6/src/BootSignal0101.h"
 
 int main() {
   using namespace update010;
+  ahrma::u6::BootSignal0101 signal;
+  assert(signal.lit(0, false, true));
+  const uint32_t start = 0xffffff00u;
+  for (uint32_t t = 0; t < 1400; ++t) {
+    const bool pulse = (t >= 200 && t < 400) || (t >= 600 && t < 800) ||
+                       (t >= 1000 && t < 1200);
+    assert(signal.lit(start+t, true, !pulse) == pulse);
+  }
+  assert(signal.lit(start+1400, true, true));
+  assert(!signal.lit(2000, false, false));
+  assert(signal.lit(3000, true, true)); // No replay on reconnection.
+  ahrma::u6::BootSignal0101 interrupted;
+  assert(!interrupted.lit(0, true, true));
+  assert(!interrupted.lit(250, false, false));
+  assert(!interrupted.lit(251, true, false));
   uint8_t p[wire::MaxPayload+1]{};
   assert(valid(p,1) && !valid(p,2) && !valid(nullptr,0));
   for (auto op : {Begin, Activate, Restore}) {
