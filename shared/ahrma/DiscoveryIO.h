@@ -18,10 +18,10 @@ inline bool floatingInput(int pin) {
   cfg.intr_type = GPIO_INTR_DISABLE;
   return gpio_config(&cfg) == ESP_OK;
 }
-inline bool send(uart_port_t uart, wire::Encoder& enc, Kind k, uint64_t session, uint32_t seq) {
-  uint8_t data[9] = {'H','D','9'};
-  const auto& board = pair009;
-  memcpy(data + 3, k == Kind::Ack || k == Kind::Start ? board.u5 : board.u6, 6);
+inline bool send(uart_port_t uart, wire::Encoder& enc, Kind k, uint64_t session, uint32_t seq,
+                 const Info& info = Info{}) {
+  uint8_t data[packetSize];
+  info.pack(data, k);
   const size_t n = enc.encode(static_cast<wire::Type>(k), session, seq, data, sizeof(data));
   return n && uart_tx_chars(uart, reinterpret_cast<const char*>(enc.wire), n) == int(n);
 }

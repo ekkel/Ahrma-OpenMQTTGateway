@@ -1,62 +1,73 @@
-# Build 009 Hardware Discovery
+# Build 009.1 Hardware Discovery
 
-Tijdelijk meetpaar voor Gateway 1 V2.1, gebaseerd op aba1c84. De aparte
-profielen ahrma-v21-u5-discovery-009 en ahrma-v21-u6-discovery-009 vervangen
-de normale sensortaken. De normale profielen blijven beschikbaar. Tijdens de
-diagnose worden geen BLE-waarnemingen geleverd. Geen U6-update via U5.
+Tijdelijke meetfirmware voor Gateway 1 V2.1. Branch `ahrma-build-009`,
+profielen `ahrma-v21-u5-discovery-009-1` en `ahrma-v21-u6-discovery-009-1`.
+De normale profielen blijven beschikbaar. Tijdens de diagnose ligt BLE stil.
+De twee runs met ae10e0f stopten bij één ontvangen sample. De oorzaak is
+onbekend. Het nieuwe pakket D91 (20 bytes) wordt alleen tussen twee 009.1
+profielen geaccepteerd. Een gemengd paar start geen proef.
 
-## Meetprincipe
+## Grenzen en volgorde
 
-U5 behoudt netwerk, MQTT en eigen OTA. Alleen bij een geldige lokale rol,
-na 15 s uptime, MQTT-verbinding en twee opeenvolgende U6-bakens van dezelfde
-sessie wordt de bestaande UART2 TX16 naast RX35 ingeschakeld. U6 gebruikt
-UART1 TX19 en RX18. Beide profielen controleren de vaste Gateway 1-identiteit
-en de rollenlijst. COBS, CRC, type, rol, sessie en volgnummers zijn controles
-op verwisseling en transmissiefouten, geen cryptografische authenticatie.
-Er is geen MQTT-opdracht om pinnen aan te sturen.
+Na afzonderlijke toestemming en controle van de CI-images, partities,
+NVS-wrapper en herstelmogelijkheid via J5/J6 en J7/J8 eerst U6 app-only
+via J7. Daarna spanningsloos, adapter volledig los, J6 en J8 open.
+Geen meetinstrumenten of externe belastingen op de meetlijnen.
+Daarna U5 app-only OTA. Abonneer vooraf op
+`EpicDrive/AHRMA_08048/U5toMQTT/hardware`. Geen MQTT-stuurcommando.
 
-U6 schakelt J7 RXD (GPIO3) en TXD (GPIO1) na de handshake naar digitale
-ingangen. De normale bootuitvoer op TXD kan vóór de proef nog plaatsvinden.
-Telkens één ingang krijgt een zwakke interne pull-up of pull-down. De andere
-blijft zwevend. Per lijn 16 stappen, laagste bit eerst, met respectievelijk
-0x59A6 en 0x96A5. Na 6 ms controleert U6 het eigen niveau. U5 leest GPIO
-4, 32, 33, 34, 36 en 39 driemaal met circa 2 ms ertussen en bevestigt de stap.
-Een onjuist lokaal niveau, communicatiefout of ontbrekende bevestiging breekt
-de meting af. U6 hanteert 250 ms softwaretime-out per stap en maakt beide
-ingangen na iedere stap weer zwevend. U5 verwerpt een onvolledige reeks.
-Geen hardwarematige tijdgarantie bij vastlopende CPU. Eén reeks per U6-boot.
-BOOT, EN, strap-pinnen, flash, Ethernet en leds zijn geen meetpinnen.
-Geen uitspraak over de toestand van onbekende schakelingen op andere revisies.
+Beide chips controleren de vaste MAC en rol van Gateway 1. Na 15 s uptime,
+MQTT en twee opeenvolgende bakens opent U5 TX16 naast RX35. U6 gebruikt
+TX19 en RX18. COBS, CRC, rol, sessie en volgnummer bewaken de overdracht.
+Dit is geen cryptografische authenticatie. Eén reeks per U6-boot. Geen
+actieve GPIO-uitgang op de meetlijnen. BOOT, EN, flash, strapping, Ethernet
+en leds worden niet getest. De normale bootuitvoer kan vóór de proef op
+GPIO1 verschijnen. Geen hardwaregarantie bij vastlopende CPU.
 
-## Rapportage
+## Tien controles en interpretatie
 
-Abonneer vooraf op EpicDrive/AHRMA_08048/U5toMQTT/hardware.
-U5 publiceert de toestand bij wijzigingen en herhaalt de laatste stand om de
-30 s. Een zeer korte tussenstand kan worden overgeslagen. Alleen complete
-met 32 stappen en het afsluitende U6-bericht is een geldige matrix.
-Bij aborted geeft detail de fout en steps de laatst bemonsterde voortgang.
-Bij een herstart van alleen U5 is de vorige matrix verloren.
+1. U6 GPIO3 (J7 RXD) krijgt patroon 0x59A6, laagste bit eerst.
+   Index 0 is laag, index 1 hoog. Na 6 ms controleert U6 het eigen niveau.
+2. U6 GPIO1 (J7 TXD) krijgt 0x96A5. Alleen een lokale afwijking vóór het
+   versturen van een sample mag één lijn overslaan. U6 configureert beide
+   pinnen opnieuw als zwevende ingangen en wacht op een Resume van U5.
+   Een geslaagde GPIO-configuratie bewijst geen elektrische isolatie.
+3. Tijdens drie pings lezen beide chips de ruststand. Bit i van idle is
+   de eerste waarde van pin i. Changed markeert verschillen met die waarde.
+   Volgorde U5 [4,32,33,34,36,39], U6 [3,1]. Zwevend is geen vaste referentie.
+4. Per stap één zwakke interne pull-up of pull-down, de andere pin zweeft.
+   U6 bewaakt het niveau tot de ACK, geeft beide ingangen na iedere stap
+   vrij en wacht 8 ms. De softwarelimiet per uitwisseling is 250 ms.
+5. U5 leest alle zes ingangen driemaal met circa 2 ms ertussen. Twee
+   bronlijnen geven 12 combinaties. Observed bevat de eerste lezingen,
+   unstable_bits de verschillen binnen een stap. Alleen de laagste count
+   bits zijn geldig. Een candidate of inverse_candidate vereist verificatie
+   op een spanningsloze print. High, low of inconclusive sluit bedrading
+   via buffers niet uit. GPIO34/36/39 zijn alleen ingangen.
+6. Start tot eerste ping op U5, drie ping/pong-retourtijden op U6 en
+   maximale sample-ACK-tijd in ms. Het volgende frame draagt de vorige
+   retourtijd. Alleen bevestigde waarden tellen. Inclusief softwaretijd.
+7. Twee volledige passages van 16 stappen per lijn, maximaal 64 samples.
+   Verschil binnen een stap geeft unstable, tussen passages not_repeatable.
+   Zonder twee volledige passages geen kandidaat voor die lijn.
+8. Level_mismatch geeft de gevraagde en gemeten waarde. Local 2 betekent
+   onbekend. Level_changed, pull_setup, release, settle_timeout, ack_timeout,
+   UART-, protocol- of netwerkfouten stoppen de reeks. Bij wegvallen van
+   de verbinding kan alleen een lokale timeout zichtbaar zijn. Geen retry
+   van een belaste lijn. Bij abort geldt geen matrix als bevestigd.
+9. Groepeer MQTT op run en page. De eindrapportage bevat zes pagina's,
+   0 samenvatting, 1 ruststanden, 2 UART, 3 GPIO3, 4 GPIO1, 5 updatecheck.
+   Herhaling na circa 30 s. Waiting heeft één pagina. Complete vereist Done
+   en 64 samples. Partial vereist Done met overgeslagen lijn(en). Aborted
+   bewaart de ruwe voortgang. Report_overflow is geen geldige pagina.
+   U5 bewaart alleen in RAM. Een U5-herstart wist de resultaten.
+10. U6 inspecteert de draaiende app en de andere OTA-partitie uitsluitend
+    lezend. Masker bit 0 staat voor 0x10000 en bit 1 voor 0x340000, elk
+    0x330000 bytes. Masker 3 en werkende UART bewijzen geen updatepad.
+    De applicatie-UART is geen aangetoonde ROM-verbinding. Een toekomstige
+    UART-updater vereist aparte firmware, imagecontrole en herstelstrategie.
+    Geen flashproef, reset of bootselectie. BOOT en EN apart verifiëren.
 
-Kolommen volgen u5_gpio. Elke rij u6_gpio3 of u6_gpio1 bevat het verwachte
-pattern, de gemeten bitreeksen observed, verschillen tussen deelmetingen
-unstable_bits en per kolom result. Alle bitreeksen zijn decimale integers.
-candidate of inverse_candidate vereist verificatie op een spanningsloze
-print. high, low, unstable en inconclusive sluiten een verbinding via
-weerstanden, buffers of een schakelaar niet uit. GPIO34/36/39 zijn alleen
-ingangen en kunnen geen U6 RXD aansturen. Ook een positieve match bewijst
-geen toegang tot de ROM. BOOT en EN afzonderlijk nagaan met schema of meter.
-
-## Voorwaarden voor een latere proef
-
-1. Eerst GitHub Actions en inspectie van beide images, rol, partities en
-   NVS-wrapper. Alleen na afzonderlijke toestemming op een open Gateway 1
-   met bewezen herstelmogelijkheid via J5/J6 en J7/J8. Controleer vooraf
-   of de meetpinnen vrij zijn van externe apparatuur en onbekende belasting.
-2. Eerst U6 app-only via J7, vervolgens spanningsloos maken en de CP2102
-   helemaal losnemen. J6 en J8 open. U5 daarna app-only via eigen OTA.
-   De meting start automatisch als beide diagnoseprofielen actief zijn.
-   Geen adapter, jumper of meetinstrument aan J7 tijdens de meting.
-3. Bij een afwijking stoppen, geen actieve GPIO-proeven toevoegen. Na afloop
-   U5 terug naar aba1c84 en U6 via J7 terug naar d178ae7 met afzonderlijke
-   toestemming. Behoud bestaande bootloaders, NVS en partitietabellen.
-   Verifieer U6-sessie, MQTT en BLE-ontvangst. Gateway 2 valt buiten de proef.
+Na afloop alleen met toestemming terug naar U5 aba1c84 en U6 d178ae7.
+Behoud bootloaders, NVS en partitietabellen. Controleer sessie, MQTT en BLE.
+Gateway 2 blijft buiten de proef.

@@ -23,43 +23,101 @@ bool releaseInputs() {
   return ok;
 }
 
-// Poll a short FIFO only. No MQTT, logging, flash operations or blocking TX
-// while bias is applied. Missing ACK or uncertain local level ends the run.
-bool sample(unsigned step) {
-  const auto pin = gpio_num_t(sources[step / width]);
-  const bool high = level(step);
-  const uint32_t start = millis();
-  if (gpio_set_pull_mode(pin, high ? GPIO_PULLUP_ONLY : GPIO_PULLDOWN_ONLY) != ESP_OK)
-    return false;
-  delay(6);
-  if (expired(millis(), start) || gpio_get_level(pin) != int(high) ||
-      !send(bus, tx, Kind::Sample, session, step)) return false;
+Info info;
+
+Error exchange(Kind request, Kind reply, unsigned seq, uint32_t start) {
+  const bool probing = request == Kind::Sample;
+  const uint32_t sent = millis();
+  if (expired(sent, start)) return Error::SettleTimeout;
+  if (!send(bus, tx, request, session, seq, info)) return Error::Tx;
   while (!expired(millis(), start)) {
+    if (probing) {
+      info.local = gpio_get_level(gpio_num_t(sources[seq/span]));
+      if (info.local != unsigned(level(seq))) return Error::Drift;
+    }
     uint8_t byte;
     const int n = uart_read_bytes(bus, &byte, 1, 0);
-    if (n < 0 || gpio_get_level(pin) != int(high)) return false;
+    if (n < 0) return Error::Read;
     if (!n) { delay(1); continue; }
     wire::Frame frame{};
     auto event = rx.feed(byte, millis(), frame);
-    if (event != wire::Event::Pending)
-      return event == wire::Event::Complete && matches(frame, Kind::Ack, session, step) &&
-             !expired(millis(), start);
+    if (event == wire::Event::Pending) continue;
+    if (event != wire::Event::Complete) return Error::Frame;
+    if (!matches(frame, reply, session, seq)) return Error::Reply;
+    const uint32_t now = millis();
+    if (expired(now, start)) return Error::Timeout;
+    info.rtt = now - sent;
+    return Error::Ok;
   }
-  return false;
+  return Error::Timeout;
+}
+
+Error sample(unsigned step, uint32_t start) {
+  const auto pin = gpio_num_t(sources[step/span]);
+  const bool high = level(step);
+  info.local = 2;
+  info.released = false;
+  if (gpio_set_pull_mode(pin, high ? GPIO_PULLUP_ONLY : GPIO_PULLDOWN_ONLY) != ESP_OK)
+    return Error::Pull;
+  delay(6);
+  info.elapsed = millis() - start;
+  if (expired(millis(), start)) return Error::SettleTimeout;
+  info.local = gpio_get_level(pin);
+  if (info.local != unsigned(high)) return Error::Level;
+  return exchange(Kind::Sample, Kind::Ack, step, start);
+}
+
+void fault(unsigned seq, Error e) {
+  info.released = releaseInputs();
+  info.error = info.released ? e : Error::Release;
+  send(bus, tx, Kind::Fault, session, seq, info);
 }
 
 void runOnce() {
   finished = true;
-  bool ok = releaseInputs();
+  info.released = releaseInputs();
+  if (!info.released) return fault(0, Error::Release);
+  info.stage = Kind::Ping;
+  for (unsigned i = 0; i < pings; ++i) {
+    delay(2);
+    uint8_t mask = 0;
+    for (unsigned j = 0; j < 2; ++j)
+      if (gpio_get_level(gpio_num_t(sources[j]))) mask |= 1u << j;
+    if (!i) info.idle = mask;
+    info.varying |= info.idle ^ mask;
+    const uint32_t start = millis();
+    const auto e = exchange(Kind::Ping, Kind::Pong, i, start);
+    if (e != Error::Ok) {
+      info.elapsed = millis() - start;
+      return fault(i, e);
+    }
+  }
   unsigned step = 0;
-  while (ok && step < steps) {
-    ok = sample(step);
-    if (!releaseInputs()) ok = false;
-    if (ok) ++step;
+  while (step < total) {
+    const uint32_t start = millis();
+    info.stage = Kind::Sample;
+    Error e = sample(step, start);
+    info.released = releaseInputs();
+    info.elapsed = millis() - start;
+    if (!info.released) return fault(step, Error::Release);
+    if (e == Error::Level) {
+      // Only a pre-transmit mismatch is isolated. Never retry a loaded line.
+      info.error = e;
+      info.stage = Kind::Skip;
+      const uint32_t resumeStart = millis();
+      e = exchange(Kind::Skip, Kind::Resume, step, resumeStart);
+      info.elapsed = millis() - resumeStart;
+      if (e != Error::Ok) return fault(step, e);
+      info.error = Error::Ok;
+      step = (step/span+1)*span;
+    } else if (e != Error::Ok) {
+      return fault(step, e);
+    } else {
+      ++step;
+    }
     delay(8);
   }
-  if (!releaseInputs()) ok = false;
-  send(bus, tx, ok ? Kind::Done : Kind::Fault, session, step);
+  send(bus, tx, Kind::Done, session, step, info);
 }
 } // namespace
 
@@ -67,6 +125,11 @@ void setup() {
   if (!localRole(true)) return;
   const auto* app = esp_ota_get_running_partition();
   if (!app || app->size != 0x330000 || (app->address != 0x10000 && app->address != 0x340000)) return;
+  const auto* other = esp_ota_get_next_update_partition(app);
+  info.slots = app->address == 0x10000 ? 1 : 2;
+  if (other && other->size == 0x330000 &&
+      other->address == (app->address == 0x10000 ? 0x340000u : 0x10000u))
+    info.slots = 3;
   esp_fill_random(&session, sizeof(session));
   if (!session || uart_is_driver_installed(bus)) return;
   uart_config_t cfg{};
