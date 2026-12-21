@@ -1847,6 +1847,18 @@ void WebUISetup() {
   server.on("/in", handleIN); // Information
   server.on("/cs", handleCS); // Console
 #  if defined(ESP32) && defined(MQTT_HTTPS_FW_UPDATE)
+#    ifdef AHRMA_UPDATE_U5
+  server.on("/u6-update", HTTP_POST, []() {
+    if (!webUISecure || !ota_pass[0]) return server.send(403, "text/plain", "disabled");
+    WEBUI_SECURE
+    extern int relayU6Block010(const String&, String&);
+    if (server.args() != 1 || !server.hasArg("plain"))
+      return server.send(400, "text/plain", "body");
+    String result;
+    const int status = relayU6Block010(server.arg("plain"), result);
+    server.send(status, "text/plain", result);
+  });
+#    endif
   server.on("/up", handleUP); // Firmware Upgrade
 #  endif
   server.on("/cn", handleCN); // Configuration

@@ -1,4 +1,4 @@
-// Approved V2.1 boards, U6 only. Standalone scanner, no network stack or update commands.
+// Approved V2.1 boards, U6 only. Standalone scanner, no network stack. Updates only in the dedicated 010 profile.
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <driver/uart.h>
@@ -11,6 +11,9 @@
 #include <ahrma/Boards.h>
 #include "DuplicateFilter.h"
 #include "ScannerActivity.h"
+#ifdef AHRMA_UPDATE_U6
+#include "Update010.h"
+#endif
 
 #if !defined(AHRMA_U6_SCANNER) || !defined(CONFIG_IDF_TARGET_ESP32)
 #error "Use the dedicated Ahrma V2.1 U6 scanner target"
@@ -165,7 +168,14 @@ void receive(uint32_t now) {
     auto eventKind = receiver.feed(bytes[i], now, f);
     if (eventKind == linkv1::Event::Pending)
       continue;
-    // No configuration, arbitrary TX, legacy ACK or flash commands in this stage.
+#ifdef AHRMA_UPDATE_U6
+    if (eventKind == linkv1::Event::Complete && f.type == update010::request) {
+      // Preserve the single writer and frame boundaries. The host can retry.
+      if (peer && f.session == session && !wireSize)
+        u6ota::respond(f, port, encoder);
+      continue;
+    }
+#endif
     if (eventKind != linkv1::Event::Complete || !linkv1::scannerReply(f, session)) {
       ++health.uartErrors;
       continue;
@@ -244,6 +254,12 @@ void transmit(uint32_t now) {
       uint8_t p[linkv1::StatusSize];
       health.pack(p);
       stageFrame(Type::Status, p, sizeof(p), now);
+#ifdef AHRMA_UPDATE_U6
+    } else if (u6ota::transfer.phase == update010::Writing ||
+               u6ota::transfer.phase == update010::Verified ||
+               u6ota::transfer.phase == update010::Restarting) {
+      return; // Keep Hello and health active. Samples remain bounded by the ring.
+#endif
     } else if (peer) {
       Observation obs;
       if (!ring.pop(obs))
@@ -299,15 +315,26 @@ void setup() {
   uint8_t mac[6];
   if (esp_efuse_mac_get_default(mac) != ESP_OK || !ahrma::approvedRole(ahrma::approvedBoards, mac, true))
     return; // Do not touch U5's Ethernet pins or any other board.
+#ifdef AHRMA_UPDATE_U6
+  if (memcmp(mac, update010::u6, sizeof(mac))) return;
+#endif
   const esp_partition_t* app = esp_ota_get_running_partition();
   if (!app || app->size != 0x330000 || (app->address != 0x10000 && app->address != 0x340000))
     return;
+#ifdef AHRMA_UPDATE_U6
+  if (nvs_flash_init() != ESP_OK) return;
+  u6ota::init(app);
+#endif
   pinMode(ledPin, OUTPUT);
   digitalWrite(ledPin, ledActiveHigh ? LOW : HIGH);
   ledReady = true;
   if (!openUart())
     return;
+#ifdef AHRMA_UPDATE_U6
+  if (NimBLEDevice::init(""))
+#else
   if (nvs_flash_init() == ESP_OK && NimBLEDevice::init(""))
+#endif
     scan = NimBLEDevice::getScan();
   if (scan) {
     scan->setMaxResults(0);
@@ -326,8 +353,14 @@ void setup() {
   esp_fill_random(&session, sizeof(session));
   if (!session)
     return;
-  // Development builds use an explicitly unknown ID until the Actions integration.
+
+#ifdef AHRMA_UPDATE_U6
+  esp_fill_random(u6ota::nonce, sizeof(u6ota::nonce));
+  uint8_t buildId[20];
+  memcpy(buildId, u6ota::elf, sizeof(buildId));
+#else
   constexpr uint8_t buildId[20] = {};
+#endif
   linkv1::hello(greeting, static_cast<uint16_t>(esp_reset_reason()), buildId,
                 app->address == 0x10000 ? 0 : 1, scan ? 0 : 2);
   retrySince = millis();
@@ -338,6 +371,10 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
+#ifdef AHRMA_UPDATE_U6
+  u6ota::tick(now, enabled && peer && health.mode == 1 && scan && scan->isScanning() &&
+                    now-lastReply < 35000);
+#endif
   activity.tick(now);
   if (enabled) {
     receive(now);

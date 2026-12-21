@@ -41,6 +41,11 @@ static bool routed;
 static uint32_t malformed, stale, jsonErrors, skipped, publishErrors; // Decoder task only.
 
 static Window metrics;
+#ifdef AHRMA_UPDATE_U5
+} // namespace AhrmaU5
+#include "AhrmaUpdate010.h"
+namespace AhrmaU5 {
+#endif
 static bool openLink() {
   if (!AhrmaU5Profile::allowed() || uart_is_driver_installed(port))
     return false;
@@ -91,6 +96,9 @@ static void input(uint8_t b, uint32_t now) {
       ++counts.framing;
     return;
   }
+#ifdef AHRMA_UPDATE_U5
+  if (bridge010::received(f)) return;
+#endif
   Sample sample{};
   const auto oldSession = link.session;
   switch (link.accept(f, now, sample.record)) {
@@ -125,6 +133,9 @@ static void input(uint8_t b, uint32_t now) {
 
 // UART task never parses JSON or waits on MQTT. One snapshot replaces older telemetry.
 static void readTask(void*) {
+#ifdef AHRMA_UPDATE_U5
+  bridge010::init();
+#endif
   uint32_t last = millis() - 30000;
   wire::State previous = wire::State::Waiting;
   uint64_t previousSession = 0;
@@ -146,6 +157,9 @@ static void readTask(void*) {
     }
     for (int i = 0; i < n; ++i)
       input(bytes[i], now);
+#ifdef AHRMA_UPDATE_U5
+    bridge010::pump();
+#endif
     const auto state = link.state(now);
     if (previous != state || previousSession != link.session || now - last >= 30000) {
       counts.gaps = link.gaps;
@@ -164,6 +178,9 @@ static void readTask(void*) {
 }
 
 static void publishStatus() {
+#ifdef AHRMA_UPDATE_U5
+  bridge010::publish();
+#endif
   Snapshot s;
   if (xQueueReceive(updates, &s, 0) != pdTRUE)
     return;
