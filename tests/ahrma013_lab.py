@@ -1,0 +1,77 @@
+"""Offline fixtures only. No OTA, MQTT or device access."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+import ahrma013_lab as lab
+
+
+def fixture():
+    return dict(build=lab.ID, uptime_ms=260000, return_slot=0,
+                rows=[dict(window=i+1,state='sample',gpio=g,ms=30000,bytes=512,
+                           version_frames=int(g==35),sensor_frames=0,ah_text=2*int(g==34),
+                           manufacturer_text=2*int(g==34),uart_events=0,last=i==7)
+                      for i,g in enumerate(lab.PINS)])
+
+
+def fake(marker=lab.ID):
+    data=bytearray(512)
+    data[0]=0xe9
+    data[3]=0x40
+    data[23]=1
+    data[32:36]=bytes.fromhex('3254cdab')
+    data[176:208]=bytes(range(32))
+    data.extend(marker.encode()+b'\0/listen013\0')
+    return bytes(data)+hashlib.sha256(data).digest()
+
+
+class Lab(unittest.TestCase):
+    def test_reference(self):
+        d=fixture()
+        self.assertEqual(lab.check_report(d)['candidates'],[34])
+        d['rows'][4]['version_frames']=0
+        self.assertEqual(lab.check_report(d),dict(reference_ok=False,candidates=[]))
+
+    def test_repeated_text_only(self):
+        for field,value in [('ah_text',0),('manufacturer_text',1),('uart_events',1)]:
+            d=fixture()
+            d['rows'][5][field]=value
+            self.assertEqual(lab.check_report(d)['candidates'],[])
+
+    def test_malformed(self):
+        for field,value in [('window',2),('bytes',-1),('gpio',16),('ms',2),
+                            ('raw','forbidden'),('state','read_error'),('last',True)]:
+            d=fixture()
+            d['rows'][0][field]=value
+            with self.assertRaises(ValueError):
+                lab.check_report(d)
+
+    def test_target(self):
+        for field,value in [('build','other'),('return_slot',2),('uptime_ms',10),
+                            ('rows',fixture()['rows'][:-1])]:
+            with self.assertRaises(ValueError):
+                lab.check_report(dict(fixture(),**{field:value}))
+
+    def test_image(self):
+        data=fake()
+        self.assertEqual(lab.image(data,'a'*40)['size'],len(data))
+        for bad in [data[:-1],fake('other'),fake(lab.ID+'-other'),bytes(320)]:
+            with self.assertRaises(ValueError):
+                lab.image(bad,'a'*40)
+
+    def test_offline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'report.json'
+            p.write_text(json.dumps(fixture()))
+            with patch.object(sys,'argv',['lab','report',str(p)]), patch.object(lab.subprocess,'run') as run:
+                lab.main()
+                run.assert_not_called()
+
+
+if __name__=='__main__':
+    unittest.main()

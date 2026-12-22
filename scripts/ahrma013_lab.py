@@ -1,0 +1,96 @@
+"""Gateway 3 lab checks. No uploader, server or automatic network activity."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+ID = 'AHRMA-G3-U5-013-34865D221BF0'
+LAYOUT = '96dbd24e2ff5f91c588439b6e87d36bc6e7e7e53c3fe511bc77f04d01c22a434'
+PINS = [35, 34, 36, 39] * 2
+TOPIC = 'EpicDrive/AHRMA_01BF0/U5toMQTT/listen013'
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def image(data, commit):
+    require(re.fullmatch('[a-f0-9]{40}', commit), 'Missing commit')
+    require(320 <= len(data) <= 0x640000 and data[0] == 0xe9 and
+            data[3] >> 4 == 4 and data[12:14] == bytes(2) and data[23] == 1
+            and data[32:36] == bytes.fromhex('3254cdab'), 'Wrong ESP32 app header')
+    require(ID.encode()+bytes(1) in data and b'/listen013' in data and
+            b'/u6-update' not in data and b'ROLLBACK-TEST-011' not in data,
+            'Wrong application')
+    require(data[176:208] != bytes(32) and hashlib.sha256(data[:-32]).digest() == data[-32:],
+            'Bad application hash')
+    return dict(build=ID, commit=commit, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                elf=data[176:208].hex(), layout=LAYOUT, application_only=True)
+
+
+def check_report(d):
+    require(set(d)=={'build','return_slot','uptime_ms','rows'} and d['build']==ID,
+            'Unexpected device report')
+    require(type(d['return_slot']) is int and d['return_slot'] in (0,1)
+            and type(d['uptime_ms']) is int and 0 <= d['uptime_ms'] < 900000, 'Report timing or slot')
+    rows=d['rows']
+    require(isinstance(rows,list) and len(rows)==8, 'Need all eight windows')
+    numbers={'window','gpio','ms','bytes','version_frames','sensor_frames','ah_text',
+             'manufacturer_text','uart_events'}
+    for n,r in enumerate(rows):
+        require(set(r)==numbers|{'last','state'} and r['state']=='sample' and
+                all(type(r[k]) is int and 0<=r[k]<2**32 for k in numbers), 'Invalid row')
+        require(r['window']==n+1 and r['gpio']==PINS[n] and r['last'] is (n==7)
+                and 30000<=r['ms']<=35000, 'Invalid measurement order')
+        require(r['version_frames']*8+r['sensor_frames']*16 <= r['bytes']
+                and (r['ah_text']+r['manufacturer_text'])*19 <= r['bytes'], 'Inconsistent counters')
+    require(d['uptime_ms'] >= 15000+8*250+sum(r['ms'] for r in rows), 'Incomplete runtime')
+    valid=all(not rows[i]['uart_events'] and
+              rows[i]['version_frames']+rows[i]['sensor_frames']>0 for i in (0,4))
+    return {'reference_ok':valid, 'candidates':[PINS[i] for i in (1,2,3) if valid and
+            all(r['ah_text']>=2 and r['manufacturer_text']>=2 and not r['uart_events']
+                for r in (rows[i],rows[i+4]))]}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest='mode',required=True)
+    for name in ('image','verify','report'):
+        cmd=sub.add_parser(name)
+        cmd.add_argument('path',type=Path)
+        if name!='report':
+            cmd.add_argument('--commit',required=True)
+        if name=='verify':
+            cmd.add_argument('--sha256',required=True)
+        if name=='report':
+            cmd.add_argument('--publish',action='store_true')
+    args=parser.parse_args()
+    root=args.path
+    if args.mode=='report':
+        d=json.loads(root.read_text())
+        result=check_report(d)
+        print(json.dumps(result))
+        if args.publish:
+            # Operator-managed mosquitto_pub config. No credentials in arguments.
+            subprocess.run(['mosquitto_pub','-h','192.168.50.40','-p','1883','-q','1',
+                            '-t',TOPIC,'-s'],input=json.dumps(d).encode(),timeout=10,check=True)
+        return
+    m=image((root/'firmware.bin').read_bytes(),args.commit)
+    manifest=root/'manifest.json'
+    if args.mode=='image':
+        elf=(root/'firmware.elf').read_bytes()
+        require(hashlib.sha256(elf).hexdigest()==m['elf'] and b'__wrap_nvs_flash_init' in elf,
+                'Wrong ELF or missing guard')
+        require(hashlib.sha256((root/'partitions.bin').read_bytes()).hexdigest()==LAYOUT,
+                'Unexpected layout')
+        manifest.write_text(json.dumps(m,indent=2)+'\n')
+    else:
+        require(json.loads(manifest.read_text())==m and m['sha256']==args.sha256, 'Artifact mismatch')
+    print(json.dumps(m))
+
+
+if __name__=='__main__':
+    main()
