@@ -6,7 +6,10 @@ from pathlib import Path
 import re
 import subprocess
 
-ID = 'AHRMA-G3-U5-013-34865D221BF0'
+ID = 'AHRMA-G3-U5-013.1-34865D221BF0'
+RETURN_SHA = '46df239e3278b61bd16cdf8745d7924176004ab78e206aa674019520937ebfa8'
+RETURN_SIZE = 1747664
+RETURN_TO = 'OMG-v1.9.1'
 LAYOUT = '96dbd24e2ff5f91c588439b6e87d36bc6e7e7e53c3fe511bc77f04d01c22a434'
 PINS = [35, 34, 36, 39] * 2
 TOPIC = 'EpicDrive/AHRMA_01BF0/U5toMQTT/listen013'
@@ -17,22 +20,29 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def check_return(data):
+    require(len(data) == RETURN_SIZE and hashlib.sha256(data).hexdigest() == RETURN_SHA,
+            'Wrong OpenMQTTGateway v1.9.1 application')
+
+
 def image(data, commit):
     require(re.fullmatch('[a-f0-9]{40}', commit), 'Missing commit')
     require(320 <= len(data) <= 0x640000 and data[0] == 0xe9 and
             data[3] >> 4 == 4 and data[12:14] == bytes(2) and data[23] == 1
             and data[32:36] == bytes.fromhex('3254cdab'), 'Wrong ESP32 app header')
-    require(ID.encode()+bytes(1) in data and b'/listen013' in data and
+    require(bytes.fromhex(RETURN_SHA) in data and ID.encode()+bytes(1) in data and b'/listen013' in data and
             b'/u6-update' not in data and b'ROLLBACK-TEST-011' not in data,
             'Wrong application')
     require(data[176:208] != bytes(32) and hashlib.sha256(data[:-32]).digest() == data[-32:],
             'Bad application hash')
     return dict(build=ID, commit=commit, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
-                elf=data[176:208].hex(), layout=LAYOUT, application_only=True)
+                elf=data[176:208].hex(), layout=LAYOUT, application_only=True,
+                return_to=RETURN_TO, return_sha256=RETURN_SHA, return_size=RETURN_SIZE)
 
 
 def check_report(d):
-    require(set(d)=={'build','return_slot','uptime_ms','rows'} and d['build']==ID,
+    require(set(d)=={'build','return_to','return_slot','uptime_ms','rows'} and d['build']==ID
+            and d['return_to']==RETURN_TO,
             'Unexpected device report')
     require(type(d['return_slot']) is int and d['return_slot'] in (0,1)
             and type(d['uptime_ms']) is int and 0 <= d['uptime_ms'] < 900000, 'Report timing or slot')
@@ -67,8 +77,13 @@ def main():
             cmd.add_argument('--sha256',required=True)
         if name=='report':
             cmd.add_argument('--publish',action='store_true')
+    sub.add_parser('reference').add_argument('path',type=Path)
     args=parser.parse_args()
     root=args.path
+    if args.mode=='reference':
+        check_return(root.read_bytes())
+        print(RETURN_TO, RETURN_SHA)
+        return
     if args.mode=='report':
         d=json.loads(root.read_text())
         result=check_report(d)

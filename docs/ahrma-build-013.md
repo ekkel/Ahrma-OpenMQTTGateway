@@ -1,15 +1,15 @@
-# Build 013 · tijdelijke proef voor Gateway 3
+# Build 013.1 · tijdelijke proef voor Gateway 3
 
 Status: lokale voorbereiding. Geen installatie of uitrol. De handmatige
 workflow op ahrma-build-013 kiest alleen tests en de zelfstandige U5-app
 migration013. De productiefirmware en de originele U6 blijven buiten deze build.
-Doel is een eenmalige, omkeerbare overgang naar een luisterproef. Deze app
+Doel is een tijdelijke luisterproef met terugkeer naar OpenMQTTGateway v1.9.1. Deze app
 programmeert U6 niet en vervangt geen productiegateway.
 
 ## Vooraf beslissen
 
 1. Gebruik uitsluitend de geïsoleerde proefopstelling met Gateway 3. Bevestig
-   opnieuw sticker GWAH-1BF0, wifi-MAC 34:86:5D:22:1B:F0, U5 2.2 en U6 1.4.
+   opnieuw sticker GWAH-1BF0, wifi-MAC 34:86:5D:22:1B:F0, U5 OpenMQTTGateway v1.9.1 (esp32dev-ble-datatest) en originele U6 1.4.
    Controleer MAC bij het actuele IP. Een DHCP-adres is geen identiteit.
    Sticker v2.0, PCB V2.1. De precieze flashindeling, vorige app en opgeslagen
    wifi-instellingen van dit exemplaar zijn niet onafhankelijk geverifieerd.
@@ -25,30 +25,28 @@ programmeert U6 niet en vervangt geen productiegateway.
    back-up van Gateway 3 ontbreekt. Houd een geteste seriële hersteloptie
    via J5/J6 beschikbaar. Geen dump, NVS of identiteit van Gateway 1 kopiëren.
    Bij ontbrekende herstelmogelijkheid geen eerste hardwareproef.
-4. Gebruik alleen een door de eigenaar beheerd, geautoriseerd OTA-kanaal in
-   een afgeschermd lab. Geen productiedienst benaderen of gedeelde DNS-, NAT-
-   of brokerinstellingen wijzigen. Geen verzoeken aan de BLE-updatefunctie.
-   De eerdere proef met Gateway 2 is geen bewijs voor rechtstreekse installatie
-   van 013. Geen updateverzoek, upload of OTA-server in het controlescript.
+4. Build 013 (808196c) verwachtte Ahrma 2.2. Build 013.1 vereist vooraf
+   een werkende OpenMQTTGateway v1.9.1 met bereikbare Web-OTA en opgeslagen
+   wifi-instellingen. Bij twee opeenvolgende OTA-installaties wordt de
+   oorspronkelijke Ahrma-app op U5 overschreven. U6 blijft origineel.
+   Controleer het referentiebestand offline met
+   `python3 -B scripts/ahrma013_lab.py reference PAD_NAAR_BIN`.
+   Dit bewijst de inhoud van het bestand, niet de bytes in het apparaat.
 
 ## Eenmalige overdracht, uitsluitend na toestemming
 
-- Eerst zonder firmware een lokale simulatie met testdata beoordelen. Controleer
-  bronidentiteit en leg een overdrachtslimiet van één app voor één apparaat vast.
-  Bevestig dat de labcomputer de gateway rechtstreeks mag bereiken, dat de
-  bestaande wifi actief blijft en dat de labomgeving geen andere apparaten bedient.
-- De geautoriseerde Ahrma-service moet uitsluitend de gecontroleerde app leveren.
-  De historische download gebruikte HTTP 200, application/octet-stream en
-  Content-Length gelijk aan het exacte aantal bytes. Geen bestandssysteem,
-  partities, bootloader, samengevoegde flash of U6-image. Schakel het aanbod
-  na één overdracht uit, ruim vóór de terugkeer naar de originele app.
-  Geen automatische herhaling bij een verbroken verbinding of onbekende status.
-- Alleen een geverifieerde overgang naar de diagnose telt als installatie.
-  De tijdelijke app controleert eigen basis-MAC, 16 MiB flash, twee verschillende
-  OTA-slots van 0x640000 op 0x10000 en 0x650000 en twee herkenningspunten in de
-  andere app op 0x70c en 0x749. Die kenmerken uit het referentiebeeld zijn
-  geen cryptografisch identiteitsbewijs. IDF controleert het vorige image bij
-  het instellen van de bootkeuze. Deze stap schrijft OTA-metadata.
+- Gebruik uitsluitend de beheerde Web-OTA van de bevestigde Gateway 3 in
+  het afgeschermde lab. Alleen firmware.bin van ahrma-v21-u5-listen-013-1.
+  Geen bootloader, bestandssysteem, partities of U6-image.
+- Na controle van de basis-MAC, 16 MiB flash en twee verschillende OTA-slots
+  van 0x640000 op 0x10000 en 0x650000 leest U5 de eerste 1747664 bytes
+  van het andere slot in blokken van maximaal 1024 bytes. De SHA-256 moet
+  overeenkomen met de lokale referentie en het overdrachtslog van Gateway 2
+  (46df239e3278b61bd16cdf8745d7924176004ab78e206aa674019520937ebfa8).
+  Andere varianten met hetzelfde versienummer zijn niet toegestaan.
+  IDF controleert het vorige image bij het instellen van de bootkeuze.
+  Deze stap schrijft OTA-metadata. Het rapport bevat return_to OMG-v1.9.1
+  en return_slot na teruglezen van de bootkeuze.
 - Na bevestigde bootkeuze volgt na 15 minuten uptime een softwareherstart,
   ook als wifi niet werkt. Geen garantie bij een crash vóór de bootkeuze,
   een afwijkend image, geweigerde bootkeuze of een vastgelopen CPU.
@@ -83,6 +81,7 @@ eenmalig via lokaal mosquitto_pub op EpicDrive/AHRMA_01BF0/U5toMQTT/listen013.
 Dit vereist een werkende eigen publicatieconfiguratie op de Mac. Geen gebruik
 van het abonnement van Gateway 1. Geen sleutels of wachtwoorden in de app.
 
-Na afloop opnieuw wifi-MAC, originele webinterface, WiFi 2.2, BLE 1.4 en
-ontvangst van sensoren controleren. Geen herhaald updateverzoek honoreren.
-Controleer ook dat de stabiliteitsmeting van Gateway 1 geen statusgat heeft.
+Na afloop opnieuw wifi-MAC, de OMG-webinterface, v1.9.1, uptime en de
+vooraf vastgelegde netwerkfuncties controleren. Een rapport met return_to
+bewijst alleen de ingestelde bootkeuze. Controleer de feitelijke herstart
+afzonderlijk. Laat de stabiliteitsmeting van Gateway 1 doorlopen.

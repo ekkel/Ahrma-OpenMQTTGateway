@@ -1,6 +1,7 @@
 // Temporary U5 application, Gateway 3 only. No OTA receiver or filesystem.
 #include <Arduino.h>
 #include <WiFi.h>
+#include <mbedtls/sha256.h>
 #include <esp_wifi.h>
 #include <esp_http_server.h>
 #include <esp_ota_ops.h>
@@ -8,7 +9,7 @@
 #include <nvs_flash.h>
 #include "Listen.h"
 
-extern "C" const char ahrmaMigration013[] = "AHRMA-G3-U5-013-34865D221BF0";
+extern "C" const char ahrmaMigration013[] = "AHRMA-G3-U5-013.1-34865D221BF0";
 extern "C" bool verifyRollbackLater() { return true; }
 extern "C" esp_err_t __real_nvs_flash_init();
 static bool nvsReady;
@@ -26,6 +27,33 @@ httpd_handle_t server;
 uint32_t lastTry;
 constexpr uint32_t limitMs = 15UL*60*1000;
 
+// Exact esp32dev-ble-datatest v1.9.1 app, excluding unused slot bytes.
+bool matchesOmg191(const esp_partition_t* previous) {
+  constexpr uint32_t length = 1747664;
+  static constexpr uint8_t expected[32] = {
+    0x46, 0xdf, 0x23, 0x9e, 0x32, 0x78, 0xb6, 0x1b,
+    0xd1, 0x6c, 0xdf, 0x87, 0x45, 0xd7, 0x92, 0x41,
+    0x76, 0x00, 0x4a, 0xb7, 0x8e, 0x20, 0x6a, 0xa6,
+    0x74, 0x01, 0x95, 0x20, 0x93, 0x7e, 0xbf, 0xa8
+  };
+  if (!previous || previous->size < length) return false;
+  mbedtls_sha256_context ctx;
+  mbedtls_sha256_init(&ctx);
+  bool ok = mbedtls_sha256_starts(&ctx, 0) == 0;
+  uint8_t block[1024], hash[32];
+  for (uint32_t pos = 0; ok && pos < length;) {
+    size_t n = length - pos;
+    if (n > sizeof(block)) n = sizeof(block);
+    ok = esp_partition_read(previous, pos, block, n) == ESP_OK &&
+         mbedtls_sha256_update(&ctx, block, n) == 0;
+    pos += n;
+    if (pos % 65536 == 0) delay(1);
+  }
+  ok = ok && mbedtls_sha256_finish(&ctx, hash) == 0;
+  mbedtls_sha256_free(&ctx);
+  return ok && memcmp(hash, expected, sizeof(hash)) == 0;
+}
+
 bool prepareReturn() {
   if (!listen013::approved()) return false;
   uint32_t size = 0;
@@ -41,14 +69,7 @@ bool prepareReturn() {
   };
   if (slot(app)<0 || slot(previous)<0 || slot(app)==slot(previous)) return false;
   returnSlot=slot(previous);
-  // Match the known original WiFi 2.2 layout. This is not a signature.
-  constexpr char route[]="/Firmware/WiFiWithMac/";
-  char found[sizeof(route)];
-  if (esp_partition_read(previous,0x70c,found,sizeof(found))!=ESP_OK ||
-      memcmp(found,route,sizeof(route))) return false;
-  char version[4];
-  if (esp_partition_read(previous,0x749,version,sizeof(version))!=ESP_OK ||
-      memcmp(version,"2.2",sizeof(version))) return false;
+  if (!matchesOmg191(previous)) return false;
   // IDF checks the app before changing otadata. Never write either app.
   if (esp_ota_set_boot_partition(previous)!=ESP_OK) return false;
   auto boot=esp_ota_get_boot_partition();
@@ -58,8 +79,8 @@ bool prepareReturn() {
 esp_err_t report(httpd_req_t* req) {
   httpd_resp_set_type(req,"application/json");
   httpd_resp_set_hdr(req,"Cache-Control","no-store");
-  char head[144];
-  snprintf(head,sizeof(head),"{\"build\":\"%s\",\"uptime_ms\":%lu,\"return_slot\":%lu,\"rows\":[",
+  char head[192];
+  snprintf(head,sizeof(head),"{\"build\":\"%s\",\"uptime_ms\":%lu,\"return_slot\":%lu,\"return_to\":\"OMG-v1.9.1\",\"rows\":[",
            ahrmaMigration013,(unsigned long)millis(),(unsigned long)returnSlot);
   if (httpd_resp_sendstr_chunk(req,head)!=ESP_OK) return ESP_FAIL;
   unsigned count=listen013::published.load();

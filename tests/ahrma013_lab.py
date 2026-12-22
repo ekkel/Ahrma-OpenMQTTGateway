@@ -12,25 +12,43 @@ import ahrma013_lab as lab
 
 
 def fixture():
-    return dict(build=lab.ID, uptime_ms=260000, return_slot=0,
+    return dict(build=lab.ID, return_to=lab.RETURN_TO, uptime_ms=260000, return_slot=0,
                 rows=[dict(window=i+1,state='sample',gpio=g,ms=30000,bytes=512,
                            version_frames=int(g==35),sensor_frames=0,ah_text=2*int(g==34),
                            manufacturer_text=2*int(g==34),uart_events=0,last=i==7)
                       for i,g in enumerate(lab.PINS)])
 
 
-def fake(marker=lab.ID):
+def fake(marker=lab.ID, digest=lab.RETURN_SHA):
     data=bytearray(512)
     data[0]=0xe9
     data[3]=0x40
     data[23]=1
     data[32:36]=bytes.fromhex('3254cdab')
     data[176:208]=bytes(range(32))
+    data.extend(bytes.fromhex(digest))
     data.extend(marker.encode()+b'\0/listen013\0')
     return bytes(data)+hashlib.sha256(data).digest()
 
 
 class Lab(unittest.TestCase):
+    def test_return_identity(self):
+        for slot in (0, 1):
+            self.assertTrue(lab.check_report(dict(fixture(), return_slot=slot))['reference_ok'])
+        for target in ('WiFi-2.2', 'OMG-v1.9.0', ''):
+            with self.assertRaises(ValueError):
+                lab.check_report(dict(fixture(), return_to=target))
+
+    def test_timeout(self):
+        self.assertTrue(lab.check_report(dict(fixture(), uptime_ms=899999))['reference_ok'])
+        with self.assertRaises(ValueError):
+            lab.check_report(dict(fixture(), uptime_ms=900000))
+
+    def test_wrong_reference(self):
+        for data in (b'', bytes(lab.RETURN_SIZE), bytes(lab.RETURN_SIZE+1)):
+            with self.assertRaises(ValueError):
+                lab.check_return(data)
+
     def test_reference(self):
         d=fixture()
         self.assertEqual(lab.check_report(d)['candidates'],[34])
@@ -60,7 +78,7 @@ class Lab(unittest.TestCase):
     def test_image(self):
         data=fake()
         self.assertEqual(lab.image(data,'a'*40)['size'],len(data))
-        for bad in [data[:-1],fake('other'),fake(lab.ID+'-other'),bytes(320)]:
+        for bad in [data[:-1],fake('other'),fake(digest='00'*32),fake(lab.ID+'-other'),bytes(320)]:
             with self.assertRaises(ValueError):
                 lab.image(bad,'a'*40)
 
