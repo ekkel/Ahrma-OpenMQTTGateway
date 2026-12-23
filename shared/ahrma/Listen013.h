@@ -3,10 +3,23 @@
 #include <string.h>
 
 namespace listen013 {
-// Only input-only ESP32 pads. Repeat the reference before each sweep.
-constexpr int pins[] = {35, 34, 36, 39, 35, 34, 36, 39};
+// Original four pads plus the three observation inputs from Discovery009.
+constexpr unsigned sweep = 7;
+constexpr int pins[] = {35, 34, 36, 39, 4, 32, 33, 35, 34, 36, 39, 4, 32, 33};
 constexpr unsigned windows = sizeof(pins)/sizeof(*pins);
+static_assert(windows == 2*sweep, "need two complete sweeps");
+struct Levels {
+  uint32_t samples = 0, high = 0, changes = 0;
+  bool previous = false;
+  void sample(bool value) {
+    if (samples && previous != value) ++changes;
+    previous = value;
+    ++samples;
+    high += value;
+  }
+};
 struct Counts {
+  uint32_t badSums = 0, version14 = 0;
   uint32_t bytes = 0, versions = 0, sensors = 0, names = 0, fields = 0;
   uint8_t frame[16] = {};
   unsigned used = 0, a = 0, b = 0;
@@ -31,7 +44,8 @@ struct Counts {
       if (f[0]!=255 || f[1]!=255 || f[2]!=len || f[3]!=(len==5 ? 127 : 4)) continue;
       uint8_t sum = 0;
       for (unsigned i=2; i<len+2; ++i) sum += f[i];
-      if (sum != ch) continue;
+      if (sum != ch) { ++badSums; continue; }
+      if (len == 5 && !memcmp(f+4, "1.4", 3)) ++version14;
       if (len == 5) ++versions;
       else ++sensors;
       used = 0;

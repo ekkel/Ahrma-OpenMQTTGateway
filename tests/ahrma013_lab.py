@@ -12,10 +12,12 @@ import ahrma013_lab as lab
 
 
 def fixture():
-    return dict(build=lab.ID, return_to=lab.RETURN_TO, uptime_ms=260000, return_slot=0,
+    return dict(build=lab.ID, return_to=lab.RETURN_TO, uptime_ms=440000, return_slot=0,
                 rows=[dict(window=i+1,state='sample',gpio=g,ms=30000,bytes=512,
                            version_frames=int(g==35),sensor_frames=0,ah_text=2*int(g==34),
-                           manufacturer_text=2*int(g==34),uart_events=0,last=i==7)
+                           manufacturer_text=2*int(g==34),uart_events=0,last=i==13,
+                           version_14=int(g==35),bad_sums=0,samples=14000,high=12000,
+                           changes=30,max_gap_ms=200)
                       for i,g in enumerate(lab.PINS)])
 
 
@@ -27,7 +29,7 @@ def fake(marker=lab.ID, digest=lab.RETURN_SHA):
     data[32:36]=bytes.fromhex('3254cdab')
     data[176:208]=bytes(range(32))
     data.extend(bytes.fromhex(digest))
-    data.extend(marker.encode()+b'\0/listen013\0')
+    data.extend(marker.encode()+b'\0/listen014\0')
     return bytes(data)+hashlib.sha256(data).digest()
 
 
@@ -52,14 +54,34 @@ class Lab(unittest.TestCase):
     def test_reference(self):
         d=fixture()
         self.assertEqual(lab.check_report(d)['candidates'],[34])
-        d['rows'][4]['version_frames']=0
-        self.assertEqual(lab.check_report(d),dict(reference_ok=False,candidates=[]))
+        d['rows'][7]['version_14']=0
+        self.assertFalse(lab.check_report(d)['reference_ok'])
+        self.assertEqual(lab.check_report(d)['candidates'],[])
 
     def test_repeated_text_only(self):
         for field,value in [('ah_text',0),('manufacturer_text',1),('uart_events',1)]:
             d=fixture()
-            d['rows'][5][field]=value
+            d['rows'][8][field]=value
             self.assertEqual(lab.check_report(d)['candidates'],[])
+
+    def test_levels(self):
+        for k,v in [('samples',0),('high',14001),('changes',4001),('max_gap_ms',30001),
+                    ('version_14',2)]:
+            d=fixture()
+            d['rows'][0][k]=v
+            with self.assertRaises(ValueError):
+                lab.check_report(d)
+
+    def test_silent_and_noisy(self):
+        d=fixture()
+        d['rows'][4].update(bytes=0,changes=0,high=0,max_gap_ms=30000)
+        d['rows'][8].update(uart_events=1,bad_sums=2)
+        result=lab.check_report(d)
+        self.assertNotIn(4,result['repeated_activity'])
+        self.assertIn(34,result['repeated_activity'])
+        self.assertEqual(result['candidates'],[])
+        self.assertEqual(result['bad_sums'],2)
+        self.assertEqual(result['uart_events'],1)
 
     def test_malformed(self):
         for field,value in [('window',2),('bytes',-1),('gpio',16),('ms',2),

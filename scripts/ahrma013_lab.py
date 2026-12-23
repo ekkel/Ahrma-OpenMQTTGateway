@@ -6,13 +6,13 @@ from pathlib import Path
 import re
 import subprocess
 
-ID = 'AHRMA-G3-U5-013.1-34865D221BF0'
+ID = 'AHRMA-G3-U5-014-34865D221BF0'
 RETURN_SHA = '46df239e3278b61bd16cdf8745d7924176004ab78e206aa674019520937ebfa8'
 RETURN_SIZE = 1747664
 RETURN_TO = 'OMG-v1.9.1'
 LAYOUT = '96dbd24e2ff5f91c588439b6e87d36bc6e7e7e53c3fe511bc77f04d01c22a434'
-PINS = [35, 34, 36, 39] * 2
-TOPIC = 'EpicDrive/AHRMA_01BF0/U5toMQTT/listen013'
+PINS = [35, 34, 36, 39, 4, 32, 33] * 2
+TOPIC = 'epicdrive/AHRMA-01B0F/U5toMQTT/listen014'
 
 
 def require(ok, message):
@@ -30,7 +30,7 @@ def image(data, commit):
     require(320 <= len(data) <= 0x640000 and data[0] == 0xe9 and
             data[3] >> 4 == 4 and data[12:14] == bytes(2) and data[23] == 1
             and data[32:36] == bytes.fromhex('3254cdab'), 'Wrong ESP32 app header')
-    require(bytes.fromhex(RETURN_SHA) in data and ID.encode()+bytes(1) in data and b'/listen013' in data and
+    require(bytes.fromhex(RETURN_SHA) in data and ID.encode()+bytes(1) in data and b'/listen014' in data and
             b'/u6-update' not in data and b'ROLLBACK-TEST-011' not in data,
             'Wrong application')
     require(data[176:208] != bytes(32) and hashlib.sha256(data[:-32]).digest() == data[-32:],
@@ -47,22 +47,34 @@ def check_report(d):
     require(type(d['return_slot']) is int and d['return_slot'] in (0,1)
             and type(d['uptime_ms']) is int and 0 <= d['uptime_ms'] < 900000, 'Report timing or slot')
     rows=d['rows']
-    require(isinstance(rows,list) and len(rows)==8, 'Need all eight windows')
+    require(isinstance(rows,list) and len(rows)==len(PINS), 'Need all fourteen windows')
     numbers={'window','gpio','ms','bytes','version_frames','sensor_frames','ah_text',
-             'manufacturer_text','uart_events'}
+             'manufacturer_text','uart_events','samples','high','changes',
+             'version_14','bad_sums','max_gap_ms'}
     for n,r in enumerate(rows):
         require(set(r)==numbers|{'last','state'} and r['state']=='sample' and
                 all(type(r[k]) is int and 0<=r[k]<2**32 for k in numbers), 'Invalid row')
-        require(r['window']==n+1 and r['gpio']==PINS[n] and r['last'] is (n==7)
+        require(r['window']==n+1 and r['gpio']==PINS[n] and r['last'] is (n==len(PINS)-1)
                 and 30000<=r['ms']<=35000, 'Invalid measurement order')
+        require(0 < r['samples'] and r['high']<=r['samples'] and
+                r['changes']<r['samples'] and
+                r['changes']<=2*min(r['high'],r['samples']-r['high']) and
+                r['version_14']<=r['version_frames'] and r['max_gap_ms']<=r['ms'] and
+                (r['bytes'] or r['max_gap_ms']==r['ms']), 'Invalid signal counters')
         require(r['version_frames']*8+r['sensor_frames']*16 <= r['bytes']
                 and (r['ah_text']+r['manufacturer_text'])*19 <= r['bytes'], 'Inconsistent counters')
-    require(d['uptime_ms'] >= 15000+8*250+sum(r['ms'] for r in rows), 'Incomplete runtime')
-    valid=all(not rows[i]['uart_events'] and
-              rows[i]['version_frames']+rows[i]['sensor_frames']>0 for i in (0,4))
-    return {'reference_ok':valid, 'candidates':[PINS[i] for i in (1,2,3) if valid and
-            all(r['ah_text']>=2 and r['manufacturer_text']>=2 and not r['uart_events']
-                for r in (rows[i],rows[i+4]))]}
+    require(d['uptime_ms'] >= 15000+len(PINS)*250+sum(r['ms'] for r in rows), 'Incomplete runtime')
+    half=len(PINS)//2
+    valid=all(not r['uart_events'] and r['version_14']>0 for r in rows[::half])
+    pairs=list(zip(rows[1:half],rows[half+1:]))
+    return dict(reference_ok=valid,
+                candidates=[a['gpio'] for a,b in pairs if valid and
+                            all(r['ah_text']>=2 and r['manufacturer_text']>=2 and
+                                not r['uart_events'] for r in (a,b))],
+                repeated_activity=[a['gpio'] for a,b in pairs if
+                                   all(r['changes'] or r['bytes'] for r in (a,b))],
+                uart_events=sum(r['uart_events'] for r in rows),
+                bad_sums=sum(r['bad_sums'] for r in rows))
 
 
 def main():

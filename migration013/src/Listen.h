@@ -2,8 +2,11 @@
 #include <ahrma/Listen013.h>
 #include <driver/uart.h>
 #include <esp_mac.h>
+#include <driver/gpio.h>
+#include <esp_rom_gpio.h>
+#include <soc/gpio_sig_map.h>
 #include <atomic>
-#if !defined(CONFIG_IDF_TARGET_ESP32) || !defined(AHRMA_LISTEN_013)
+#if !defined(CONFIG_IDF_TARGET_ESP32) || !defined(AHRMA_LISTEN_014)
 #error "Use the dedicated Gateway 3 profile"
 #endif
 namespace listen013 {
@@ -13,7 +16,7 @@ static bool approved() {
   return esp_efuse_mac_get_default(m)==ESP_OK && memcmp(m,target,6)==0;
 }
 // Single writer. A published row is immutable until reboot.
-static char rows[windows][320];
+static char rows[windows][480];
 static std::atomic<unsigned> published{0};
 static void poll() {
   constexpr auto port = UART_NUM_2;
@@ -22,6 +25,8 @@ static void poll() {
   static unsigned pos = 0;
   static uint32_t since = 0, elapsed = 0, faults = 0;
   static Counts counts;
+  static Levels levels;
+  static uint32_t lastRx, maxGap;
   static QueueHandle_t events = nullptr;
   static bool owned = false;
   static const char* error = nullptr;
@@ -47,8 +52,17 @@ static void poll() {
   if (phase == Select) {
     counts = Counts{};
     elapsed = faults = 0;
-    if (uart_set_pin(port,UART_PIN_NO_CHANGE,pins[pos],UART_PIN_NO_CHANGE,UART_PIN_NO_CHANGE)!=ESP_OK)
-      return fail("rx_error");
+    levels = Levels{};
+    lastRx = maxGap = 0;
+    // Explicit floating inputs. Avoid automatic RX pull-ups on GPIO4/32/33.
+    gpio_config_t input{};
+    input.pin_bit_mask = 1ULL << pins[pos];
+    input.mode = GPIO_MODE_INPUT;
+    input.pull_up_en = GPIO_PULLUP_DISABLE;
+    input.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    input.intr_type = GPIO_INTR_DISABLE;
+    if (gpio_config(&input) != ESP_OK) return fail("rx_error");
+    esp_rom_gpio_connect_in_signal(pins[pos], U2RXD_IN_IDX, false);
     since = now;
     phase = Settle;
     return;
@@ -61,17 +75,21 @@ static void poll() {
     phase = Listen;
   }
   if (phase == Listen) {
+    levels.sample(gpio_get_level(static_cast<gpio_num_t>(pins[pos])) != 0);
+    elapsed = now - since;
+    if (elapsed - lastRx > maxGap) maxGap = elapsed - lastRx;
     uart_event_t ev;
     for (unsigned i=0; i<32 && xQueueReceive(events,&ev,0)==pdTRUE; ++i)
       if (ev.type != UART_DATA) ++faults;
     uint8_t buf[256];
     for (unsigned i=0; i<8; ++i) {
       int n=uart_read_bytes(port,buf,sizeof(buf),0);
+      if (n>0) lastRx = elapsed;
       if (n<0) return fail("read_error");
       for (int j=0; j<n; ++j) counts.feed(buf[j]);
       if (n<int(sizeof(buf))) break;
     }
-    elapsed=now-since;
+
     if (elapsed < 30000) return;
     phase = Report;
   }
@@ -81,11 +99,15 @@ static void poll() {
   int n = snprintf(rows[pos],sizeof(rows[pos]),
       "{\"window\":%u,\"state\":\"%s\",\"gpio\":%d,\"ms\":%lu,\"bytes\":%lu,"
       "\"version_frames\":%lu,\"sensor_frames\":%lu,\"ah_text\":%lu,"
-      "\"manufacturer_text\":%lu,\"uart_events\":%lu,\"last\":%s}",
+      "\"manufacturer_text\":%lu,\"uart_events\":%lu,\"version_14\":%lu,"
+      "\"bad_sums\":%lu,\"samples\":%lu,\"high\":%lu,\"changes\":%lu,\"max_gap_ms\":%lu,\"last\":%s}",
       pos+1, error ? error : "sample", pins[pos], (unsigned long)elapsed,
       (unsigned long)counts.bytes, (unsigned long)counts.versions,
       (unsigned long)counts.sensors, (unsigned long)counts.names,
-      (unsigned long)counts.fields, (unsigned long)faults, last ? "true" : "false");
+      (unsigned long)counts.fields, (unsigned long)faults,
+      (unsigned long)counts.version14, (unsigned long)counts.badSums,
+      (unsigned long)levels.samples, (unsigned long)levels.high,
+      (unsigned long)levels.changes, (unsigned long)maxGap, last ? "true" : "false");
   if (n<=0 || size_t(n)>=sizeof(rows[pos])) { phase=Stop; return; }
   published.store(pos+1);
   if (last) phase=Stop;
