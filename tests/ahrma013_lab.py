@@ -13,7 +13,10 @@ import ahrma013_lab as lab
 
 def fixture():
     return dict(build=lab.ID, return_to=lab.RETURN_TO, uptime_ms=440000, return_slot=0,
-                rows=[dict(window=i+1,state='sample',gpio=g,ms=30000,bytes=512,
+                early=dict(start_ms=500,ms=5000,u5_reset=3,samples=4200,
+                           pins=[dict(gpio=g,high=0,changes=0,first_change_sample=0)
+                                 for g in lab.PINS[:7]]),
+                rows=[dict(rst=0,boot=0,download=0,window=i+1,state='sample',gpio=g,ms=30000,bytes=512,
                            version_frames=int(g==35),sensor_frames=0,ah_text=2*int(g==34),
                            manufacturer_text=2*int(g==34),uart_events=0,last=i==13,
                            version_14=int(g==35),bad_sums=0,samples=14000,high=12000,
@@ -29,11 +32,25 @@ def fake(marker=lab.ID, digest=lab.RETURN_SHA):
     data[32:36]=bytes.fromhex('3254cdab')
     data[176:208]=bytes(range(32))
     data.extend(bytes.fromhex(digest))
-    data.extend(marker.encode()+b'\0/listen014\0')
+    data.extend(marker.encode()+b'\0/listen015\0')
     return bytes(data)+hashlib.sha256(data).digest()
 
 
 class Lab(unittest.TestCase):
+    def test_startup(self):
+        d=fixture()
+        pin=d['early']['pins'][1]
+        pin.update(high=4199,changes=1,first_change_sample=2)
+        d['rows'][1].update(rst=1,boot=1)
+        result=lab.check_report(d)
+        self.assertEqual(result['early_changes'],[34])
+        self.assertEqual(result['rom_markers'],[(2,34,1,1,0)])
+        pin['first_change_sample']=0
+        with self.assertRaises(ValueError):
+            lab.check_report(d)
+        with self.assertRaises(ValueError):
+            lab.check_report(dict(fixture(),early=None))
+
     def test_return_identity(self):
         for slot in (0, 1):
             self.assertTrue(lab.check_report(dict(fixture(), return_slot=slot))['reference_ok'])

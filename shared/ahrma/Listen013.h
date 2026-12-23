@@ -19,6 +19,8 @@ struct Levels {
   }
 };
 struct Counts {
+  unsigned rstPos = 0, bootPos = 0, downloadPos = 0;
+  uint32_t resets = 0, boots = 0, downloads = 0;
   uint32_t badSums = 0, version14 = 0;
   uint32_t bytes = 0, versions = 0, sensors = 0, names = 0, fields = 0;
   uint8_t frame[16] = {};
@@ -31,6 +33,9 @@ struct Counts {
   }
   void feed(uint8_t ch) {
     ++bytes;
+    resets += match("rst:0x", rstPos, ch);
+    boots += match("boot:0x", bootPos, ch);
+    downloads += match("waiting for download", downloadPos, ch);
     names += match("Name: AH, Address: ", a, ch);
     fields += match("manufacturer data: ", b, ch);
     if (used == sizeof(frame)) {

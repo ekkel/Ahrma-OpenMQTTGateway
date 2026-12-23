@@ -9,6 +9,10 @@ int main() {
   Levels levels;
   for (bool v : {true,true,false,true,false}) levels.sample(v);
   assert(levels.samples==5 && levels.high==3 && levels.changes==3);
+  Counts rom;
+  for (char ch : "rst:0x1,boot:0x3 waiting for download") rom.feed(ch);
+  assert(rom.resets==1 && rom.boots==1 && rom.downloads==1);
+  assert(!rom.versions && !rom.sensors);
   Counts c;
   const uint8_t v[] = {255,255,5,127,'1','.','4',0x17};
   for (unsigned i=0; i<100; ++i) c.feed(255);

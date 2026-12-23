@@ -10,7 +10,7 @@
 #include <nvs_flash.h>
 #include "Listen.h"
 
-extern "C" const char ahrmaMigration014[] = "AHRMA-G3-U5-014-34865D221BF0";
+extern "C" const char ahrmaMigration015[] = "AHRMA-G3-U5-015-34865D221BF0";
 extern "C" bool verifyRollbackLater() { return true; }
 extern "C" esp_err_t __real_nvs_flash_init();
 static bool nvsReady;
@@ -81,9 +81,11 @@ esp_err_t report(httpd_req_t* req) {
   httpd_resp_set_type(req,"application/json");
   httpd_resp_set_hdr(req,"Cache-Control","no-store");
   char head[192];
-  snprintf(head,sizeof(head),"{\"build\":\"%s\",\"uptime_ms\":%lu,\"return_slot\":%lu,\"return_to\":\"OMG-v1.9.1\",\"rows\":[",
-           ahrmaMigration014,(unsigned long)millis(),(unsigned long)returnSlot);
+  snprintf(head,sizeof(head),"{\"build\":\"%s\",\"uptime_ms\":%lu,\"return_slot\":%lu,\"return_to\":\"OMG-v1.9.1\",\"early\":",
+           ahrmaMigration015,(unsigned long)millis(),(unsigned long)returnSlot);
   if (httpd_resp_sendstr_chunk(req,head)!=ESP_OK) return ESP_FAIL;
+  if (httpd_resp_sendstr_chunk(req,listen013::early)!=ESP_OK ||
+      httpd_resp_sendstr_chunk(req,",\"rows\":[")!=ESP_OK) return ESP_FAIL;
   unsigned count=listen013::published.load();
   for (unsigned i=0;i<count;++i) {
     if (i && httpd_resp_sendstr_chunk(req,",")!=ESP_OK) return ESP_FAIL;
@@ -100,7 +102,7 @@ void startReport() {
   cfg.recv_wait_timeout=2;
   if (httpd_start(&server,&cfg)!=ESP_OK) { server=nullptr; return; }
   httpd_uri_t uri{};
-  uri.uri="/listen014";
+  uri.uri="/listen015";
   uri.method=HTTP_GET;
   uri.handler=report;
   if (httpd_register_uri_handler(server,&uri)!=ESP_OK) {
@@ -116,12 +118,13 @@ void setup() {
   // Independent of the Arduino loop. Keep the loop deadline as a fallback.
   esp_timer_create_args_t timerArgs{};
   timerArgs.callback = [](void*) { esp_restart(); };
-  timerArgs.name = "return014";
+  timerArgs.name = "return015";
   static esp_timer_handle_t timer;
   const uint32_t elapsed = millis();
   if (elapsed >= limitMs) { esp_restart(); return; }
   if (esp_timer_create(&timerArgs, &timer) == ESP_OK)
     esp_timer_start_once(timer, uint64_t(limitMs - elapsed) * 1000);
+  listen013::observeStart();
   if (!nvsReady) return;
   if (!WiFi.mode(WIFI_STA) || esp_wifi_set_storage(WIFI_STORAGE_RAM)!=ESP_OK) return;
   wifiStarted=true;
