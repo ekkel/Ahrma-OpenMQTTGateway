@@ -582,6 +582,20 @@ void buildTopicFromId(JsonObject& Jsondata, const char* origin) {
 }
 
 // Empty the documents queue
+#ifdef AHRMA_HYBRID_016
+#  include "../shared/ahrma/Hybrid016.h"
+// Accessed only from loop (UART poll and successful queue dispatch).
+static hybrid016::Filter hybridFilter;
+static void hybridPublished(JsonObject& obj) {
+  JsonObject e = obj["epicdrive"].as<JsonObject>();
+  if (e.isNull() || !obj.containsKey("rawpayload")) return;
+  hybrid016::Key key{};
+  if (hybrid016::localKey(key, obj["id"].as<const char*>(), e["format"].as<const char*>(),
+                          e["temperature_raw"] | 256u, e["alert_flags"] | 256u, e["weight_raw"] | 0u))
+    hybridFilter.local(key, millis());
+}
+#endif
+
 void emptyQueue() {
 #ifdef AHRMA_U5_NETWORK
   static U5Publish::Slot current;
@@ -631,8 +645,12 @@ void emptyQueue() {
     THEENGS_LOG_ERROR(F("deserialize jsonQueue.front() failed: %s, buffer capacity: %u" CR), error.c_str(), jsonBuffer.capacity());
     gatewayState = GatewayState::ERROR;
   } else {
-    if (jsonDispatch(obj))
+    if (jsonDispatch(obj)) {
       queueLengthSum++;
+#ifdef AHRMA_HYBRID_016
+      hybridPublished(obj);
+#endif
+    }
   }
 #endif
 }

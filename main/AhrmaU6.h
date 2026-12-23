@@ -1,6 +1,13 @@
 #pragma once
 
-// Passive unless the separate Gateway 1 trial is compiled and requested.
+// Legacy trial and Gateway 3 hybrid are mutually exclusive.
+#ifdef AHRMA_HYBRID_016
+#  if defined(AHRMA_U6_ACK_TRIAL) || defined(AHRMA_U5_NETWORK) || !defined(ZgatewayBT)
+#    error "Hybrid needs local BLE and exclusive UART2"
+#  endif
+#  include <esp_mac.h>
+#  include <driver/gpio.h>
+#endif
 #ifdef AHRMA_U6_ACK_TRIAL
 #  include <esp_mac.h>
 #  include <esp_random.h>
@@ -24,7 +31,42 @@ static uint32_t lastReport, windowStart;
 static uint8_t attempts;
 static bool reported, reportedVersion;
 
+#if defined(AHRMA_HYBRID_016) || defined(AHRMA_U6_ACK_TRIAL)
+static bool sendAck() {
+  constexpr uint8_t ack[] = {0xff, 0xff, 2, 1, 3};
+  constexpr gpio_num_t tx = GPIO_NUM_16;
+  bool ok = uart_set_pin(port, tx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) == ESP_OK;
+  if (ok) {
+    int written = uart_write_bytes(port, ack, sizeof(ack));
+    ok = uart_wait_tx_done(port, pdMS_TO_TICKS(50)) == ESP_OK && written == sizeof(ack);
+  }
+  // Release even on a partial write or timeout.
+  esp_err_t reset = gpio_reset_pin(tx);
+  esp_err_t floating = gpio_set_pull_mode(tx, GPIO_FLOATING);
+  return ok && reset == ESP_OK && floating == ESP_OK;
+}
+#endif
+
+#ifdef AHRMA_HYBRID_016
+static hybrid016::Ack ledAck;
+static bool gateway3() {
+  const uint8_t expected[] = {0x34,0x86,0x5d,0x22,0x1b,0xf0};
+  uint8_t mac[6];
+  return esp_efuse_mac_get_default(mac)==ESP_OK && !memcmp(mac,expected,6);
+}
+static void confirm(uint32_t nowMs, bool online, bool versionFrame) {
+  if (versionFrame) ledAck.version(frame);
+  if (!ready || !ledAck.take(nowMs,online,versionFrame) || !gateway3()) return;
+  if (sendAck()) ++ledAck.sent;
+  else ++ledAck.failures;
+  reported=false;
+}
+#endif
+
 static void begin() {
+#ifdef AHRMA_HYBRID_016
+  if (!gateway3()) return;
+#endif
   if (uart_is_driver_installed(port))
     return;
   uart_config_t cfg = {};
@@ -109,22 +151,12 @@ static void onVersion(bool online) {
     return;
   beforeVersions = versions;
   beforeSensors = sensors;
-  constexpr uint8_t ack[] = {0xff, 0xff, 2, 1, 3};
-  constexpr gpio_num_t tx = GPIO_NUM_16;
-  bool ok = uart_set_pin(port, tx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) == ESP_OK;
-  if (ok) {
-    int written = uart_write_bytes(port, ack, sizeof(ack));
-    ok = uart_wait_tx_done(port, pdMS_TO_TICKS(50)) == ESP_OK && written == sizeof(ack);
-  }
-  // Release even on a partial write or timeout. Never retry.
-  esp_err_t reset = gpio_reset_pin(tx);
-  esp_err_t floating = gpio_set_pull_mode(tx, GPIO_FLOATING);
-  trial = ok && reset == ESP_OK && floating == ESP_OK ? Trial::Sent : Trial::Failed;
+  trial = sendAck() ? Trial::Sent : Trial::Failed;
 }
 #endif
 
-static void sensor(uint32_t nowMs, bool online) {
-  ++sensors;
+static void publishSensor(const uint8_t* packet, uint32_t received, uint32_t sequence,
+                          uint32_t nowMs, bool online) {
   if (nowMs - windowStart >= 1000) {
     windowStart = nowMs;
     attempts = 0;
@@ -136,22 +168,39 @@ static void sensor(uint32_t nowMs, bool online) {
   }
   ++attempts;
   char raw[33], mac[13];
-  hex(raw, frame, 16);
-  hex(mac, frame + 4, 6);
+  hex(raw, packet, 16);
+  hex(mac, packet + 4, 6);
   StaticJsonDocument<JSON_MSG_BUFFER> doc;
   doc["origin"] = "/U6toMQTT/frame";
   doc["mac"] = mac;
-  doc["rx_ms"] = nowMs;
-  doc["seq"] = sensors;
+  doc["rx_ms"] = received;
+  doc["seq"] = sequence;
   doc["type"] = 4;
   doc["raw"] = raw;
-  doc["byte10"] = frame[10];
-  doc["byte11"] = frame[11];
-  doc["byte12"] = frame[12];
-  doc["byte13"] = frame[13];
-  doc["byte14"] = frame[14];
+  doc["byte10"] = packet[10];
+  doc["byte11"] = packet[11];
+  doc["byte12"] = packet[12];
+  doc["byte13"] = packet[13];
+  doc["byte14"] = packet[14];
+#ifdef AHRMA_HYBRID_016
+  doc["source"] = "u6_legacy";
+  doc["rssi"] = -int(packet[10]);
+  doc["temperature_raw"] = packet[14];
+  doc["battery_indicator"] = packet[13];
+  doc["battery_low_alert_confirmed"] = false;
+#endif
   if (doc.overflowed() || !enqueueJsonObject(doc))
     ++dropped;
+}
+
+static void sensor(uint32_t nowMs, bool online) {
+  ++sensors;
+#ifdef AHRMA_HYBRID_016
+  confirm(nowMs,online,false);
+  hybridFilter.receive(frame,nowMs,sensors);
+#else
+  publishSensor(frame,nowMs,sensors,nowMs,online);
+#endif
 }
 
 static void feed(uint8_t byteIn, uint32_t nowMs, bool online) {
@@ -173,6 +222,9 @@ static void feed(uint8_t byteIn, uint32_t nowMs, bool online) {
             if (!versionHex[0])
               hex(versionHex, frame, 8);
             ++versions;
+#ifdef AHRMA_HYBRID_016
+            confirm(nowMs,online,true);
+#endif
 #ifdef AHRMA_U6_ACK_TRIAL
             onVersion(online);
 #endif
@@ -227,6 +279,14 @@ static void poll(bool online) {
         feed(chunk[j], nowMs, online);
     }
   }
+#ifdef AHRMA_HYBRID_016
+  if (auto* p = hybridFilter.due(nowMs)) {
+    if (online && queueLength < QueueSize-2 && (nowMs-windowStart>=1000 || attempts<8)) {
+      publishSensor(p->bytes,p->at,p->seq,nowMs,true);
+      p->active=false;
+    }
+  }
+#endif
   if (!online || queueLength >= QueueSize - 2 ||
       (reported && nowMs - lastReport < 60000 && (reportedVersion || !versionHex[0])))
     return;
@@ -236,6 +296,16 @@ static void poll(bool online) {
   StaticJsonDocument<JSON_MSG_BUFFER> doc;
   doc["origin"] = "/U6toMQTT/status";
   doc["ready"] = ready;
+#ifdef AHRMA_HYBRID_016
+  doc["profile"] = "G3-U5-016";
+  doc["ack_sent"] = ledAck.sent;
+  doc["ack_failures"] = ledAck.failures;
+  doc["ack_blocked"] = ledAck.blocked;
+  doc["ack_version_ok"] = ledAck.known;
+  doc["u6_suppressed"] = hybridFilter.suppressed;
+  doc["u6_full"] = hybridFilter.full;
+  doc["u6_expired"] = hybridFilter.expired;
+#endif
 #ifdef AHRMA_U6_ACK_TRIAL
   if (target()) {
     if (trial == Trial::Idle || trial == Trial::Expired) {
