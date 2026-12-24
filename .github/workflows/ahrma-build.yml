@@ -21,10 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON((github.ref == 'refs/heads/ahrma-build-012' || github.ref == 'refs/heads/ahrma-build-010' || github.ref == 'refs/heads/ahrma-build-009' || github.ref == 'refs/heads/ahrma-build-007') && '["u5","u6","tests"]' || (github.ref == 'refs/heads/ahrma-build-016' || github.ref == 'refs/heads/ahrma-build-005' || github.ref == 'refs/heads/ahrma-build-006' || github.ref == 'refs/heads/ahrma-build-008') && '["u5","tests"]' || github.ref == 'refs/heads/ahrma-build-004' && '["u5","u6","tests"]' || '["legacy"]') }}
+        target: ${{ fromJSON((github.ref == 'refs/heads/ahrma-build-012' || github.ref == 'refs/heads/ahrma-build-010' || github.ref == 'refs/heads/ahrma-build-009' || github.ref == 'refs/heads/ahrma-build-007') && '["u5","u6","tests"]' || (github.ref == 'refs/heads/ahrma-build-017' || github.ref == 'refs/heads/ahrma-build-005' || github.ref == 'refs/heads/ahrma-build-006' || github.ref == 'refs/heads/ahrma-build-008') && '["u5","tests"]' || github.ref == 'refs/heads/ahrma-build-004' && '["u5","u6","tests"]' || '["legacy"]') }}
     env:
       PROJECT: ${{ matrix.target == 'u6' && 'u6' || '.' }}
-      AHRMA_ENV: ${{ github.ref == 'refs/heads/ahrma-build-016' && matrix.target == 'u5' && 'ahrma-v21-u5-hybrid-016' || github.ref == 'refs/heads/ahrma-build-012' && matrix.target == 'u5' && 'ahrma-v21-u5-network-012' || github.ref == 'refs/heads/ahrma-build-012' && matrix.target == 'u6' && 'ahrma-v21-u6-scan-012' || github.ref == 'refs/heads/ahrma-build-010' && matrix.target == 'u5' && 'ahrma-v21-u5-network-010' || github.ref == 'refs/heads/ahrma-build-009' && matrix.target == 'u5' && 'ahrma-v21-u5-discovery-009-1' || github.ref == 'refs/heads/ahrma-build-010' && matrix.target == 'u6' && 'ahrma-v21-u6-scan-010-1' || github.ref == 'refs/heads/ahrma-build-009' && matrix.target == 'u6' && 'ahrma-v21-u6-discovery-009-1' || github.ref == 'refs/heads/ahrma-build-008' && matrix.target == 'u5' && 'ahrma-v21-u5-network-008' || github.ref == 'refs/heads/ahrma-build-007' && matrix.target == 'u5' && 'ahrma-v21-u5-network-007' || github.ref == 'refs/heads/ahrma-build-006' && 'ahrma-v21-u5-network-006' || github.ref == 'refs/heads/ahrma-build-005' && 'ahrma-v21-u5-network-005' || matrix.target == 'u5' && 'ahrma-v21-u5-network' || matrix.target == 'u6' && 'ahrma-v21-u6-scan' || inputs.u6_ack && 'ahrma-gateway-v2-u6-ack' || inputs.u6_rx && 'ahrma-gateway-v2-u6-rx' || 'ahrma-gateway-v2' }}
+      AHRMA_ENV: ${{ github.ref == 'refs/heads/ahrma-build-017' && matrix.target == 'u5' && 'ahrma-v21-u5-hybrid-017' || github.ref == 'refs/heads/ahrma-build-012' && matrix.target == 'u5' && 'ahrma-v21-u5-network-012' || github.ref == 'refs/heads/ahrma-build-012' && matrix.target == 'u6' && 'ahrma-v21-u6-scan-012' || github.ref == 'refs/heads/ahrma-build-010' && matrix.target == 'u5' && 'ahrma-v21-u5-network-010' || github.ref == 'refs/heads/ahrma-build-009' && matrix.target == 'u5' && 'ahrma-v21-u5-discovery-009-1' || github.ref == 'refs/heads/ahrma-build-010' && matrix.target == 'u6' && 'ahrma-v21-u6-scan-010-1' || github.ref == 'refs/heads/ahrma-build-009' && matrix.target == 'u6' && 'ahrma-v21-u6-discovery-009-1' || github.ref == 'refs/heads/ahrma-build-008' && matrix.target == 'u5' && 'ahrma-v21-u5-network-008' || github.ref == 'refs/heads/ahrma-build-007' && matrix.target == 'u5' && 'ahrma-v21-u5-network-007' || github.ref == 'refs/heads/ahrma-build-006' && 'ahrma-v21-u5-network-006' || github.ref == 'refs/heads/ahrma-build-005' && 'ahrma-v21-u5-network-005' || matrix.target == 'u5' && 'ahrma-v21-u5-network' || matrix.target == 'u6' && 'ahrma-v21-u6-scan' || inputs.u6_ack && 'ahrma-gateway-v2-u6-ack' || inputs.u6_rx && 'ahrma-gateway-v2-u6-rx' || 'ahrma-gateway-v2' }}
 
     steps:
       - name: Checkout source
@@ -36,13 +36,13 @@ jobs:
           python-version: '3.14'
 
       - name: Prepare indexed U5 library from pinned source
-        if: (github.ref == 'refs/heads/ahrma-build-012' || github.ref == 'refs/heads/ahrma-build-016' || github.ref == 'refs/heads/ahrma-build-005' || github.ref == 'refs/heads/ahrma-build-006' || github.ref == 'refs/heads/ahrma-build-007' || github.ref == 'refs/heads/ahrma-build-008' || github.ref == 'refs/heads/ahrma-build-010' || github.ref == 'refs/heads/ahrma-build-009') && matrix.target != 'u6' && (github.ref != 'refs/heads/ahrma-build-016' || matrix.target == 'tests')
+        if: (github.ref == 'refs/heads/ahrma-build-012' || github.ref == 'refs/heads/ahrma-build-017' || github.ref == 'refs/heads/ahrma-build-005' || github.ref == 'refs/heads/ahrma-build-006' || github.ref == 'refs/heads/ahrma-build-007' || github.ref == 'refs/heads/ahrma-build-008' || github.ref == 'refs/heads/ahrma-build-010' || github.ref == 'refs/heads/ahrma-build-009') && matrix.target != 'u6'
         run: |
           curl --fail --silent --show-error --location --retry 3 https://codeload.github.com/theengs/decoder/zip/refs/tags/v2.5.0 -o "$RUNNER_TEMP/decoder.zip"
           python scripts/ahrma005_index.py "$RUNNER_TEMP/decoder.zip" --out .ahrma005/TheengsDecoder
 
       - name: Compare original and indexed decoders
-        if: (github.ref == 'refs/heads/ahrma-build-012' || github.ref == 'refs/heads/ahrma-build-016' || github.ref == 'refs/heads/ahrma-build-005' || github.ref == 'refs/heads/ahrma-build-006' || github.ref == 'refs/heads/ahrma-build-007' || github.ref == 'refs/heads/ahrma-build-008' || github.ref == 'refs/heads/ahrma-build-010' || github.ref == 'refs/heads/ahrma-build-009') && matrix.target == 'tests'
+        if: (github.ref == 'refs/heads/ahrma-build-012' || github.ref == 'refs/heads/ahrma-build-017' || github.ref == 'refs/heads/ahrma-build-005' || github.ref == 'refs/heads/ahrma-build-006' || github.ref == 'refs/heads/ahrma-build-007' || github.ref == 'refs/heads/ahrma-build-008' || github.ref == 'refs/heads/ahrma-build-010' || github.ref == 'refs/heads/ahrma-build-009') && matrix.target == 'tests'
         run: |
           curl --fail --silent --show-error --location --retry 3 https://codeload.github.com/bblanchon/ArduinoJson/zip/refs/tags/v6.18.5 -o "$RUNNER_TEMP/json.zip"
           echo "abcbc2e8543cedf6b7a593276433634a8784902c6bc1c484eb51ff0dd5c841c1  $RUNNER_TEMP/json.zip" | sha256sum --check
@@ -67,7 +67,7 @@ jobs:
         if: matrix.target == 'tests'
         run: |
           python tests/ahrma004_reference.py
-          for test in tests/ahrma004_{wire,u5}.cpp tests/ahrma007_recovery.cpp tests/ahrma008_queue.cpp tests/ahrma009_discovery.cpp tests/ahrma010_update.cpp tests/ahrma013_listen.cpp tests/ahrma016_hybrid.cpp; do
+          for test in tests/ahrma004_{wire,u5}.cpp tests/ahrma007_recovery.cpp tests/ahrma008_queue.cpp tests/ahrma009_discovery.cpp tests/ahrma010_update.cpp tests/ahrma013_listen.cpp tests/ahrma016_hybrid.cpp tests/ahrma017_storage.cpp; do
             g++ -std=c++17 -Wall -Wextra "$test" -o "$RUNNER_TEMP/check"
             "$RUNNER_TEMP/check"
           done
@@ -80,6 +80,7 @@ jobs:
           python tests/ahrma013_lab.py
           python tests/u6_uart_vectors.py
           python tests/u6_ack_guards.py
+          python tests/ahrma017_profile.py
 
       - name: Install uv
         if: matrix.target != 'tests'
@@ -115,20 +116,23 @@ jobs:
           sha256sum firmware.bin firmware.elf partitions.bin bootloader.bin | tee SHA256SUMS
 
       - name: Validate Gateway 3 hybrid app
-        if: github.ref == 'refs/heads/ahrma-build-016' && matrix.target == 'u5'
+        if: github.ref == 'refs/heads/ahrma-build-017' && matrix.target == 'u5'
         run: |
           test "$PROJECT" = .
-          test "$AHRMA_ENV" = ahrma-v21-u5-hybrid-016
+          test "$AHRMA_ENV" = ahrma-v21-u5-hybrid-017
           cd "$PROJECT/.pio/build/$AHRMA_ENV"
           test "$(wc -c < firmware.bin)" -le 6553600
-          grep -aFq 'G3-U5-016' firmware.bin
+          grep -aFq 'G3-U5-017' firmware.bin
           grep -aFq 'u6_legacy' firmware.bin
+          grep -aFq 'wifi_led_allowed' firmware.bin
+          grep -aFq '/U5toMQTT/performance' firmware.bin
+          grep -aFq '/U5toMQTT/timing' firmware.bin
           grep -aFq 'epicdrive_00' firmware.bin
           if grep -aFq '/u6-update' firmware.bin; then exit 1; fi
           sha256sum firmware.bin > SHA256SUMS
 
       - name: Upload Gateway 3 application only
-        if: github.ref == 'refs/heads/ahrma-build-016' && matrix.target == 'u5'
+        if: github.ref == 'refs/heads/ahrma-build-017' && matrix.target == 'u5'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.AHRMA_ENV }}
@@ -139,7 +143,7 @@ jobs:
           retention-days: 7
 
       - name: Upload firmware
-        if: matrix.target != 'tests' && github.ref != 'refs/heads/ahrma-build-016'
+        if: matrix.target != 'tests' && github.ref != 'refs/heads/ahrma-build-017'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.AHRMA_ENV }}

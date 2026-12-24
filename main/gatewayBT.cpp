@@ -71,6 +71,33 @@ unsigned long scanCount = 0;
 #  include "soc/timer_group_reg.h"
 #  include "soc/timer_group_struct.h"
 
+#  ifdef AHRMA_HYBRID_017
+#    include "AhrmaU5Metrics.h"
+extern bool hybridQueueBusy();
+namespace AhrmaU5 {
+struct LocalSample { NimBLEAdvertisedDevice* device; uint32_t arrival; };
+static Window metrics;
+static uint32_t publishErrors, jsonErrors;
+static std::atomic<unsigned> scanDropped{0};
+static void localPerformance() {
+  static uint32_t last;
+  const uint32_t now = millis();
+  if (now-last < 30000) return;
+  last = now;
+  StaticJsonDocument<JSON_MSG_BUFFER> doc;
+  fillPerformance(doc,metrics,now);
+  doc["source"]="u5";
+  doc["late_over_1s"]=metrics.expired;
+  doc.remove("expired");
+  doc["scan_dropped"]=scanDropped.load();
+  doc["publish_errors"]=publishErrors;
+  doc["json_errors"]=jsonErrors;
+  if (!doc.overflowed() && enqueueJsonObject(doc,QueueSemaphoreTimeOutTask))
+    metrics=Window{};
+  else ++publishErrors;
+}
+}
+#  endif
 using namespace std;
 
 // Global struct to store live BT configuration data
@@ -508,7 +535,7 @@ void updateDevicesStatus() {
     // Check for tracker status
     bool isTracker = false;
 #  if BLEDecoder
-#    ifdef AHRMA_U5_NETWORK
+#    if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
     if (!p->lastUpdate) continue;
     static AhrmaU5::TrackerCache cache;
     isTracker = cache.tracker(p->sensorModel_id, [](int model) {
@@ -697,7 +724,15 @@ static int taskCore = 0;
 class ScanCallbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* advertisedDevice) {
     NimBLEAdvertisedDevice* ad = new NimBLEAdvertisedDevice(*advertisedDevice);
+#  ifdef AHRMA_HYBRID_017
+    AhrmaU5::LocalSample sample{ad, uint32_t(millis())};
+    if (xQueueSend(BLEQueue, &sample, 0) != pdTRUE) {
+#  else
     if (xQueueSend(BLEQueue, &ad, 0) != pdTRUE) {
+#  endif
+#  ifdef AHRMA_HYBRID_017
+      ++AhrmaU5::scanDropped;
+#  endif
       THEENGS_LOG_ERROR(F("BLEQueue full" CR));
       delete (ad);
     }
@@ -792,7 +827,7 @@ static void enqueueDeviceMessage(JsonObject& data, const BTAdvertisement& advert
     }
 #    endif
     if (ready) {
-#    ifdef AHRMA_U5_NETWORK
+#    if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
       if (!enqueueJsonObject(message.as<JsonObject>(), QueueSemaphoreTimeOutTask))
         ++AhrmaU5::publishErrors;
 #    else
@@ -800,7 +835,7 @@ static void enqueueDeviceMessage(JsonObject& data, const BTAdvertisement& advert
 #    endif
       return;
     }
-#    ifdef AHRMA_U5_NETWORK
+#    if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
     ++AhrmaU5::jsonErrors;
 #    endif
     THEENGS_LOG_WARNING(F("JUMBO diagnostics skipped: payload or JSON capacity exceeded" CR));
@@ -808,7 +843,7 @@ static void enqueueDeviceMessage(JsonObject& data, const BTAdvertisement& advert
 #  else
   (void)advertisement;
 #  endif
-#  ifdef AHRMA_U5_NETWORK
+#  if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
   if (!enqueueJsonObject(data, QueueSemaphoreTimeOutTask))
     ++AhrmaU5::publishErrors;
 #  else
@@ -824,7 +859,7 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
   BLEdata["id"] = advertisedDevice->getAddress().toString();
   BLEdata["mac_type"] = advertisedDevice->getAddress().getType();
   BLEdata["adv_type"] = advertisedDevice->getAdvType();
-#  ifdef AHRMA_U5_NETWORK
+#  if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
   THEENGS_LOG_TRACE(F("BT Device detected: %s" CR), BLEdata["id"].as<const char*>());
 #  else
   THEENGS_LOG_NOTICE(F("BT Device detected: %s" CR), BLEdata["id"].as<const char*>());
@@ -847,7 +882,7 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
     if (advertisedDevice->haveTXPower())
       BLEdata["txpower"] = (int8_t)advertisedDevice->getTXPower();
     if (BLEdataBuffer.overflowed()) {
-#  ifdef AHRMA_U5_NETWORK
+#  if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
       ++AhrmaU5::jsonErrors;
 #  endif
       return;
@@ -858,7 +893,7 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
     if (advertisedDevice->haveServiceData()) {
       int serviceDataCount = advertisedDevice->getServiceDataCount();
       THEENGS_LOG_TRACE(F("Get services data number: %d" CR), serviceDataCount);
-#  ifdef AHRMA_U5_NETWORK
+#  if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
       // Only multiple service records need independent copies of the base data.
       if (serviceDataCount == 1) {
         BLEdata["servicedata"] = convertServiceData(advertisedDevice->getServiceData(0));
@@ -882,7 +917,7 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
         BLEdataTemp["servicedatauuid"] = (char*)serviceDatauuid.c_str();
         if (!BLEdataBufferTemp.overflowed())
           PublishDeviceData(BLEdataTemp, *advertisedDevice);
-#  ifdef AHRMA_U5_NETWORK
+#  if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
         else
           ++AhrmaU5::jsonErrors;
 #  endif
@@ -894,7 +929,16 @@ static void processAdvertisement(const BTAdvertisement* advertisedDevice) {
     THEENGS_LOG_TRACE(F("Filtered MAC device" CR));
   }
 #  ifndef AHRMA_U5_NETWORK
+#    ifdef AHRMA_HYBRID_017
+  static AhrmaU5::Maintenance maintenance;
+  if (maintenance.due(millis())) {
+    const uint32_t start = micros();
+    updateDevicesStatus();
+    AhrmaU5::metrics.maintenanceUs.add(micros()-start);
+  }
+#    else
   updateDevicesStatus();
+#    endif
 #  endif
 }
 
@@ -903,14 +947,34 @@ void procBLETask(void* pvParameters) {
   BLEAdvertisedDevice* advertisedDevice = nullptr;
 
   for (;;) {
+#    ifdef AHRMA_HYBRID_017
+    AhrmaU5::localPerformance();
+    AhrmaU5::LocalSample sample{};
+    if (xQueueReceive(BLEQueue, &sample, pdMS_TO_TICKS(250)) != pdTRUE) continue;
+    advertisedDevice=sample.device;
+    const uint32_t wait=millis()-sample.arrival;
+    AhrmaU5::metrics.waitMs.add(wait);
+    // Keep local alarms even if processing was delayed.
+    if (wait>1000) ++AhrmaU5::metrics.expired;
+    const uint32_t started=micros();
+    const unsigned depth=uxQueueMessagesWaiting(BLEQueue)+1;
+    if (depth>AhrmaU5::metrics.maxDepth) AhrmaU5::metrics.maxDepth=depth;
+#    else
     xQueueReceive(BLEQueue, &advertisedDevice, portMAX_DELAY);
+#    endif
     // Feed the watchdog
     //esp_task_wdt_reset();
-    if (!BTProcessLock) {
+    const bool processNow = !BTProcessLock;
+    if (processNow) {
       processAdvertisement(advertisedDevice);
     }
     delete (advertisedDevice);
+#    ifdef AHRMA_HYBRID_017
+    if (processNow) AhrmaU5::metrics.processUs.add(micros()-started);
+    vTaskDelay(1);
+#    else
     vTaskDelay(10);
+#    endif
   }
 }
 
@@ -919,7 +983,11 @@ void procBLETask(void* pvParameters) {
  */
 void BLEscan() {
   // Don't start the next scan until processing of previous results is complete.
-  while (uxQueueMessagesWaiting(BLEQueue) || queueLength != 0) { // the criteria on queueLength could be adjusted to parallelize the scan and the queue processing
+#    ifdef AHRMA_HYBRID_017
+  while (uxQueueMessagesWaiting(BLEQueue) || hybridQueueBusy()) {
+#    else
+  while (uxQueueMessagesWaiting(BLEQueue) || queueLength != 0) {
+#    endif
     delay(1); // Wait for queue to empty, a yield here instead of the delay cause the WDT to trigger
   }
   THEENGS_LOG_NOTICE(F("Scan begin" CR));
@@ -1258,7 +1326,15 @@ void setupBT() {
   semaphoreBLEOperation = xSemaphoreCreateBinary();
   xSemaphoreGive(semaphoreBLEOperation);
 
+#    ifdef AHRMA_HYBRID_017
+  BLEQueue = xQueueCreate(QueueSize, sizeof(AhrmaU5::LocalSample));
+  if (!BLEQueue) {
+    THEENGS_LOG_ERROR(F("Local BLE queue unavailable" CR));
+    return;
+  }
+#    else
   BLEQueue = xQueueCreate(QueueSize, sizeof(NimBLEAdvertisedDevice*));
+#    endif
   if (BTConfig.enabled) {
     setupBTTasksAndBLE();
     THEENGS_LOG_NOTICE(F("gatewayBT multicore ESP32 setup done" CR));
@@ -1614,11 +1690,11 @@ void process_bledata(JsonObject& BLEdata) {
   }
   const char* mac = BLEdata["id"].as<const char*>();
   THEENGS_LOG_TRACE(F("Processing BLE data %s" CR), BLEdata["id"].as<const char*>());
-#  ifdef AHRMA_U5_NETWORK
+#  if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
   const uint32_t decodeStart = micros();
 #  endif
   int model_id = BTConfig.extDecoderEnable ? -1 : indexedDecode(BLEdata);
-#  ifdef AHRMA_U5_NETWORK
+#  if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
   if (!BTConfig.extDecoderEnable)
     AhrmaU5::metrics.decoderUs.add(micros() - decodeStart);
 #  endif
@@ -1832,11 +1908,11 @@ void process_bledata(JsonObject& BLEdata) {
 
     // Print before and after decoder post decryption
     // serializeJsonPretty(BLEdata, Serial);
-#      ifdef AHRMA_U5_NETWORK
+#      if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
     const uint32_t retryStart = micros();
 #      endif
     model_id = BTConfig.extDecoderEnable ? -1 : indexedDecode(BLEdata);
-#      ifdef AHRMA_U5_NETWORK
+#      if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
     if (!BTConfig.extDecoderEnable)
       AhrmaU5::metrics.decoderUs.add(micros() - retryStart);
 #      endif
@@ -1964,11 +2040,11 @@ void PublishDeviceData(JsonObject& BLEdata, const BTAdvertisement& advertisement
     // If the device is not a sensor and pubOnlySensors is true we don't publish this payload
     if (!BTConfig.pubOnlySensors || BLEdata.containsKey("model") || !BLEDecoder) { // Identified device
       buildTopicFromId(BLEdata, subjectBTtoMQTT);
-#    ifdef AHRMA_U5_NETWORK
+#    if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
       const uint32_t enqueueStart = micros();
 #    endif
       enqueueDeviceMessage(BLEdata, advertisement);
-#    ifdef AHRMA_U5_NETWORK
+#    if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
       AhrmaU5::metrics.enqueueUs.add(micros() - enqueueStart);
 #    endif
     } else {

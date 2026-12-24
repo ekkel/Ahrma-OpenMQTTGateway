@@ -32,7 +32,16 @@
 #include <queue>
 
 #include "LEDManager.h"
-#ifdef AHRMA_U5_NETWORK
+// Remote BLE and hybrid local BLE share the network layer only.
+#if defined(AHRMA_U5_NETWORK) || defined(AHRMA_HYBRID_017)
+#  define AHRMA_U5_SERVICES
+#endif
+#ifdef AHRMA_HYBRID_017
+#  if !defined(AHRMA_HYBRID_016) || !defined(AHRMA_U6_RX_DIAGNOSTICS) || defined(AHRMA_UPDATE_U5) || defined(AHRMA_U5_NETWORK) || defined(AHRMA_RC012)
+#    error "Gateway 3 requires local BLE and the original U6"
+#  endif
+#endif
+#ifdef AHRMA_U5_SERVICES
 #  include "AhrmaU5Profile.h"
 #endif
 #ifdef AHRMA_RECOVERY
@@ -92,7 +101,7 @@ struct JsonBundle {
   StaticJsonDocument<JSON_MSG_BUFFER> doc;
 };
 
-#ifndef AHRMA_U5_NETWORK
+#ifndef AHRMA_U5_SERVICES
 std::queue<std::string> jsonQueue;
 #endif
 
@@ -102,7 +111,7 @@ std::queue<std::string> jsonQueue;
 SemaphoreHandle_t xQueueMutex;
 // Mutex to protect mqtt publish
 SemaphoreHandle_t xMqttMutex;
-#  ifdef AHRMA_U5_NETWORK
+#  ifdef AHRMA_U5_SERVICES
 #    include "AhrmaPublishQueue.h"
 #  endif
 #endif
@@ -440,7 +449,7 @@ bool jsonDispatch(JsonObject& data) {
     data["unixtime"] = TheengsUtils::unixtimestamp();
 #endif
     if (data.containsKey("origin")) {
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   U5Publish::stage = "web-publish";
 #endif
 #ifdef AHRMA_QUEUE_TIMING
@@ -452,7 +461,7 @@ bool jsonDispatch(JsonObject& data) {
 #endif
     }
     if (SYSConfig.mqtt && !SYSConfig.offline) {
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   U5Publish::stage = "mqtt-publish";
 #endif
 #ifdef AHRMA_QUEUE_TIMING
@@ -481,7 +490,7 @@ bool jsonDispatch(JsonObject& data) {
 
 // Add a document to the queue
 bool enqueueJsonObject(const StaticJsonDocument<JSON_MSG_BUFFER>& jsonDoc, int timeout) {
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   return U5Publish::push(jsonDoc, timeout);
 #else
   receivedMessages++;
@@ -586,6 +595,9 @@ void buildTopicFromId(JsonObject& Jsondata, const char* origin) {
 #  include "../shared/ahrma/Hybrid016.h"
 // Accessed only from loop (UART poll and successful queue dispatch).
 static hybrid016::Filter hybridFilter;
+#ifdef AHRMA_HYBRID_017
+bool hybridQueueBusy() { return U5Publish::depth.load() >= QueueSize; }
+#endif
 static void hybridPublished(JsonObject& obj) {
   JsonObject e = obj["epicdrive"].as<JsonObject>();
   if (e.isNull() || !obj.containsKey("rawpayload")) return;
@@ -597,7 +609,7 @@ static void hybridPublished(JsonObject& obj) {
 #endif
 
 void emptyQueue() {
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   static U5Publish::Slot current;
   static StaticJsonDocument<JSON_MSG_BUFFER_MAX> buffer;
   // Bound both burst size and time spent before servicing network/OTA again.
@@ -612,12 +624,18 @@ void emptyQueue() {
       continue;
     }
     JsonObject data = buffer.as<JsonObject>();
-    if (jsonDispatch(data))
+    if (jsonDispatch(data)) {
       ++queueLengthSum;
-    else
+#ifdef AHRMA_HYBRID_017
+      hybridPublished(data);
+#endif
+    } else
       ++U5Publish::failed;
   }
   U5Publish::stage = "idle";
+#ifdef AHRMA_HYBRID_017
+  queueLength = U5Publish::depth.load();
+#endif
 #else
   queueLength = jsonQueue.size();
   if (queueLength > maxQueueLength) {
@@ -793,7 +811,7 @@ bool pubMQTT(const char* topic, const char* payload, bool retainFlag) {
     }
 #endif
     if (mqtt && mqtt->connected()) {
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
       // Do not stream every BLE payload to Serial while holding xMqttMutex.
       THEENGS_LOG_TRACE(F("[ OMG->MQTT ] topic: %s msg: %s " CR), topic, payload);
 #else
@@ -807,7 +825,7 @@ bool pubMQTT(const char* topic, const char* payload, bool retainFlag) {
     xSemaphoreGive(xMqttMutex);
 #endif
   } else {
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
     THEENGS_LOG_TRACE(F("[ OMG->MQTT deactivated or offline] topic: %s msg: %s " CR), topic, payload);
 #else
     THEENGS_LOG_NOTICE(F("[ OMG->MQTT deactivated or offline] topic: %s msg: %s " CR), topic, payload);
@@ -1126,7 +1144,7 @@ void setupMQTT() {
 #  endif
 
   mqtt->connected_callback = [] {
-#  ifdef AHRMA_U5_NETWORK
+#  ifdef AHRMA_U5_SERVICES
     ++U5Publish::connects;
 #    ifdef AHRMA_RECOVERY
     recovery.connected(millis());
@@ -1543,7 +1561,7 @@ void setup() {
 #elif defined(ESP32)
   xTaskCreate(updateAndHandleLEDsTask, "updateAndHandleLEDsTask", 2500, NULL, 1, NULL);
   xQueueMutex = xSemaphoreCreateMutex();
-#  ifdef AHRMA_U5_NETWORK
+#  ifdef AHRMA_U5_SERVICES
   U5Publish::begin();
 #  endif
   xMqttMutex = xSemaphoreCreateMutex();
@@ -2009,7 +2027,7 @@ void ESPRestart(byte reason) {
   jsondata["uptime"] = uptime();
   jsondata["origin"] = subjectLOGtoMQTT;
   pub(jsondata); // We go to MQTT bypassing the queue to ensure the message is sent
-#ifndef AHRMA_U5_NETWORK
+#ifndef AHRMA_U5_SERVICES
   // Clean queue
   while (!jsonQueue.empty()) {
     jsonQueue.pop();
@@ -2777,7 +2795,7 @@ void sleep() {
 void sleep() {}
 #endif
 
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
 // Independent of MQTT. Called by the decoder even if loop() is stalled.
 void reportU5Queue() {
   static uint32_t last;
@@ -2794,9 +2812,9 @@ void reportU5Queue() {
 }
 #endif
 
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
 // Original network state 2 writes HIGH, state 5 writes LOW. Independent of
-// the generic GPIO2 LED and Ethernet. Only Gateway 1 may drive this pin.
+// the generic GPIO2 LED and Ethernet. Only the profile-specific U5 may drive this pin.
 static void updateAhrmaWifiLed() {
   constexpr uint8_t pin = 13;
   static const bool allowed = AhrmaU5Profile::allowed();
@@ -2830,6 +2848,14 @@ static void reportQueueTiming() {
   doc["interval_ms"] = now - previous;
   doc["ble_limit"] = AhrmaQueue::bleLimit(QueueSize, capacity, expanded);
   doc["qble"] = fullBle.load();
+#ifdef AHRMA_HYBRID_017
+  doc["qbytes_limit"] = packedSize;
+  doc["qbytes_peak"] = bytePeak.load();
+  doc["qbytes_rejected"] = byteRejected.load();
+  doc["wifi_led_allowed"] = AhrmaU5Profile::allowed();
+  doc["wifi_connected"] = WiFi.status() == WL_CONNECTED;
+  doc["eth_connected"] = ethConnected;
+#endif
   doc["last_reject_ms"] = lastBleReject.load();
   doc["wait_max_ms"] = timing.wait;
   doc["loop_max_ms"] = timing.loopGap;
@@ -2852,7 +2878,7 @@ void loop() {
   U5Publish::timing.observe(U5Publish::timing.loopGap, lastLoop, loopStart);
   lastLoop = loopStart;
 #endif
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   U5Publish::stage = "loop";
   updateAhrmaWifiLed();
 #endif
@@ -2910,7 +2936,7 @@ void loop() {
     if (ethConnected && WiFi.status() == WL_CONNECTED) {
       WiFi.disconnect(); // we disconnect the wifi as we are connected to ethernet
     }
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   U5Publish::stage = "ota";
 #endif
 #ifdef AHRMA_RECOVERY
@@ -2941,7 +2967,7 @@ void loop() {
       timer_sys_checks = millis();
     }
 #if defined(ZwebUI) && defined(ESP32)
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   U5Publish::stage = "web-loop";
 #endif
 #ifdef AHRMA_QUEUE_TIMING
@@ -2952,7 +2978,7 @@ void loop() {
     U5Publish::timing.observe(U5Publish::timing.webLoop, webLoopStart, millis());
 #endif
 #endif
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   U5Publish::stage = "mqtt-loop";
 #ifdef AHRMA_QUEUE_TIMING
     const uint32_t mqttLoopStart = millis();
@@ -2964,7 +2990,7 @@ void loop() {
 #else
     mqtt->loop();
 #endif
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
 #ifdef AHRMA_QUEUE_TIMING
     U5Publish::timing.observe(U5Publish::timing.mqttLoop, mqttLoopStart, millis());
 #endif
@@ -3129,7 +3155,7 @@ void loop() {
 #endif
 #ifdef ZgatewayBT
 #  ifdef ZmqttDiscovery
-#    ifdef AHRMA_U5_NETWORK
+#    ifdef AHRMA_U5_SERVICES
     U5Publish::stage = "bt-discovery";
 #    endif
     if (SYSConfig.discovery)
@@ -3167,7 +3193,7 @@ void loop() {
 #ifdef AHRMA_U6_RX_DIAGNOSTICS
   AhrmaU6::poll(!ProcessLock && SYSConfig.mqtt && !SYSConfig.offline && mqtt && mqtt->connected());
 #endif
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   U5Publish::stage = "queue";
 #endif
 #ifdef AHRMA_DISCOVERY_U5
@@ -3304,7 +3330,7 @@ String stateMeasures() {
   SYSdata["mqttv"] = cnt_parameters_array[cnt_index].isCertValidate;
 #endif
   SYSdata["msgprc"] = queueLengthSum;
-#ifdef AHRMA_U5_NETWORK
+#ifdef AHRMA_U5_SERVICES
   SYSdata["msgblck"] = U5Publish::rejected.load();
   SYSdata["msgrcv"] = U5Publish::attempts.load();
   SYSdata["maxq"] = U5Publish::peak.load();

@@ -50,9 +50,13 @@ static bool sendAck() {
 #ifdef AHRMA_HYBRID_016
 static hybrid016::Ack ledAck;
 static bool gateway3() {
+#ifdef AHRMA_HYBRID_017
+  return AhrmaU5Profile::allowed();
+#else
   const uint8_t expected[] = {0x34,0x86,0x5d,0x22,0x1b,0xf0};
   uint8_t mac[6];
   return esp_efuse_mac_get_default(mac)==ESP_OK && !memcmp(mac,expected,6);
+#endif
 }
 static void confirm(uint32_t nowMs, bool online, bool versionFrame) {
   if (versionFrame) ledAck.version(frame);
@@ -297,7 +301,11 @@ static void poll(bool online) {
   doc["origin"] = "/U6toMQTT/status";
   doc["ready"] = ready;
 #ifdef AHRMA_HYBRID_016
+#ifdef AHRMA_HYBRID_017
+  doc["profile"] = "G3-U5-017";
+#else
   doc["profile"] = "G3-U5-016";
+#endif
   doc["ack_sent"] = ledAck.sent;
   doc["ack_failures"] = ledAck.failures;
   doc["ack_blocked"] = ledAck.blocked;

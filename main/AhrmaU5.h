@@ -235,34 +235,7 @@ static void publishStatus() {
 
   // Separate document to preserve the existing scanner status and its capacity.
   doc.clear();
-  doc["origin"] = "/U5toMQTT/performance";
-  doc["uptime_ms"] = millis();
-  doc["processed"] = metrics.processUs.count;
-  doc["expired"] = metrics.expired;
-  doc["depth_peak"] = metrics.maxDepth;
-  doc["wait_ms"] = metrics.waitMs.mean();
-  doc["wait_max_ms"] = metrics.waitMs.peak;
-  doc["process_us"] = metrics.processUs.mean();
-  doc["process_max_us"] = metrics.processUs.peak;
-  doc["decoder_calls"] = metrics.decoderUs.count;
-  doc["decoder_us"] = metrics.decoderUs.mean();
-  doc["maintenance_calls"] = metrics.maintenanceUs.count;
-  doc["maintenance_us"] = metrics.maintenanceUs.mean();
-  doc["enqueue_calls"] = metrics.enqueueUs.count;
-  doc["enqueue_us"] = metrics.enqueueUs.mean();
-#ifdef AHRMA_U5_INDEX
-  // Phase totals in milliseconds per window. Keep existing per-call means in us.
-  doc["models_checked"] = metrics.examined;
-  doc["models_parsed"] = metrics.parsed;
-  doc["model_hits"] = metrics.hits;
-  doc["parse_errors"] = metrics.failures;
-  doc["select_ms"] = uint32_t(metrics.selectUs / 1000);
-  doc["parse_ms"] = uint32_t(metrics.parseUs / 1000);
-  doc["match_ms"] = uint32_t(metrics.matchUs / 1000);
-  doc["extract_ms"] = uint32_t(metrics.extractUs / 1000);
-  doc["epic_direct"] = metrics.direct;
-  doc["epic_us"] = metrics.direct ? uint32_t(metrics.directUs / metrics.direct) : 0;
-#endif
+  fillPerformance(doc, metrics, millis());
   if (!doc.overflowed() && enqueueJsonObject(doc))
     metrics = Window{};
   else
